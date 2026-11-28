@@ -25,12 +25,8 @@ jobs:
 
       - name: Set up Android SDK
         uses: android-actions/setup-android@9fc6c4e9069bf8d3d10b2204b1fb8f6ef7065407 # v3
-
-      - name: Install SDK packages
-        run: sdkmanager "platform-tools" "platforms;android-35" "build-tools;36.0.0"
-
-      - name: Accept SDK licenses
-        run: yes | sdkmanager --licenses
+        with:
+          packages: 'platform-tools platforms;android-35 build-tools;36.0.0'
 
       - name: Grant execute permission for gradlew
         run: chmod +x gradlew
