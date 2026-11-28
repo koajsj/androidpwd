@@ -131,7 +131,7 @@ fun PasswordGeneratorSheet(
                             copyFailed = !copied
                         }) {
                             Icon(if (copied) Icons.Filled.Check else ImageVector.vectorResource(R.drawable.ic_content_copy),
-                                contentDescription = if (copied) "已复制，10 秒后清除" else "复制密码",
+                                contentDescription = if (copied) "已复制" else "复制密码",
                                 tint = MaterialTheme.colorScheme.primary)
                         }
                     }
@@ -177,7 +177,7 @@ fun PasswordGeneratorSheet(
             )
             Text(when {
                 copyFailed -> "复制失败，请重试。"
-                copied -> "已复制，剪贴板将在 10 秒后清除。"
+                copied -> "已复制，后台清除可能延迟。"
                 else -> "至少保留一种字符类型。"
             }, style = MaterialTheme.typography.bodySmall,
                 color = if (copyFailed) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant)
@@ -203,7 +203,7 @@ fun PasswordGeneratorSheet(
                 )
             }
             }
-            if (phraseMode && (copied || copyFailed)) Text(if (copied) "已复制，10 秒后清除" else "复制失败，请重试")
+            if (phraseMode && (copied || copyFailed)) Text(if (copied) "已复制，后台清除可能延迟" else "复制失败，请重试")
 
             Spacer(Modifier.height(16.dp))
             PrimaryButton(

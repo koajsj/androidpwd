@@ -3,7 +3,9 @@ package com.offlinevault.utils
 import java.io.ByteArrayInputStream
 import java.nio.charset.CharacterCodingException
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertThrows
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class FileIoTest {
@@ -24,5 +26,11 @@ class FileIoTest {
         assertThrows(CharacterCodingException::class.java) {
             FileIo.readUtf8Limited(input, 32)
         }
+    }
+
+    @Test fun countsPastedTextWithTheSameUtf8LimitAsFiles() {
+        assertTrue(FileIo.isTextWithinImportLimit("A密🔐", 8))
+        assertFalse(FileIo.isTextWithinImportLimit("A密🔐", 7))
+        assertFalse(FileIo.isTextWithinImportLimit("\uD800", 8))
     }
 }

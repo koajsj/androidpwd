@@ -57,6 +57,7 @@ import kotlin.math.roundToInt
 fun UnlockScreen(
     state: UnlockUiState,
     biometricEnabled: Boolean,
+    biometricAvailable: Boolean,
     riskScore: RiskScore,
     credentialType: CredentialType,
     onUnlock: (String) -> Unit,
@@ -88,8 +89,9 @@ fun UnlockScreen(
     }
 
     // Auto-trigger biometric once when arriving on a locked screen with biometrics enabled.
-    LaunchedEffect(biometricEnabled, riskScore.allowsBiometricOnly) {
-        if (biometricEnabled && riskScore.allowsBiometricOnly) onBiometric()
+    val canUseBiometric = biometricEnabled && biometricAvailable && riskScore.allowsBiometricOnly
+    LaunchedEffect(canUseBiometric) {
+        if (canUseBiometric) onBiometric()
     }
 
     Column(
@@ -170,7 +172,7 @@ fun UnlockScreen(
             )
         }
 
-        if (biometricEnabled && riskScore.allowsBiometricOnly) {
+        if (canUseBiometric) {
             Spacer(Modifier.height(16.dp))
             OutlinedButton(onClick = onBiometric, enabled = !state.isLoading && state.delaySeconds <= 0,
                 modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp)) {
@@ -181,7 +183,8 @@ fun UnlockScreen(
         } else if (biometricEnabled) {
             Spacer(Modifier.height(12.dp))
             Text(
-                "高风险状态下已暂停单独使用指纹解锁。",
+                if (!riskScore.allowsBiometricOnly) "高风险状态下已暂停单独使用指纹解锁。"
+                else "生物识别当前不可用，请输入${credentialType.noun}。",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )

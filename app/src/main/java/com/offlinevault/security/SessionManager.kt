@@ -105,8 +105,13 @@ object SessionManager {
      * a lock or a subsequent unlock.
      */
     fun requireActiveSession(): Long {
-        requireKey()
-        return sessionGenerationCounter.get()
+        sessionLock.lock()
+        try {
+            requireKey()
+            return sessionGeneration
+        } finally {
+            sessionLock.unlock()
+        }
     }
 
     /**

@@ -47,6 +47,13 @@ data class PasswordHistoryItem(
     val changedAt: Long
 )
 
+internal data class AutofillAccount(
+    val id: String,
+    val title: String,
+    val username: String,
+    val url: String
+)
+
 /** Minimum decrypted shape required by the on-demand password-health report. */
 data class PasswordHealthCandidate(
     val id: String,
@@ -411,15 +418,18 @@ class PasswordRepository(private val passwordDao: PasswordDao, private val datab
             }
         }
 
+    internal suspend fun encryptedBackupRows(): List<PasswordEntity> =
+        SessionManager.withActiveSession { passwordDao.getAllOnce() }
+
     /**
      * Visits credentials one at a time so exports do not retain the whole decrypted vault in a
-     * second list. The DAO snapshot contains ciphertext; each plaintext item becomes unreachable
+     * second list. The supplied snapshot contains ciphertext; each plaintext item becomes unreachable
      * immediately after [block] returns.
      */
-    suspend fun forEachDecrypted(block: (DecryptedPassword) -> Unit): Int =
+    internal suspend fun forEachDecrypted(rows: List<PasswordEntity>, block: (DecryptedPassword) -> Unit): Int =
         SessionManager.withActiveSession {
             var count = 0
-            for (entity in passwordDao.getAllOnce()) {
+            for (entity in rows) {
                 coroutineContext.ensureActive()
                 block(decryptInternal(entity))
                 count++
@@ -477,21 +487,34 @@ class PasswordRepository(private val passwordDao: PasswordDao, private val datab
             }
         }
 
-    /**
-     * Decrypts only the (cheap) URL metadata of every row, keeps the ones whose URL satisfies
-     * [urlMatches], and fully decrypts the password/note for just those. Used by autofill so the
-     * secrets of non-matching entries are never brought into memory. Corrupted rows are skipped.
-     */
-    suspend fun decryptedMatching(urlMatches: (String) -> Boolean): List<DecryptedPassword> =
+    /** A picker only needs account metadata. Decrypt the password after explicit selection. */
+    internal suspend fun autofillAccounts(urlMatches: (String) -> Boolean): List<AutofillAccount> =
         SessionManager.withActiveSession {
             passwordDao.getAllOnce().mapNotNull { entity ->
                 coroutineContext.ensureActive()
-                val url = skipCorrupt {
-                    EncryptedField.decrypt(entity.url, fieldContext(entity.id, "url"))
-                } ?: return@mapNotNull null
-                if (!urlMatches(url)) return@mapNotNull null
-                skipCorrupt { decryptInternal(entity, includeExtras = false) }
+                skipCorrupt { autofillAccount(entity, urlMatches) }
             }
+        }
+
+    private fun autofillAccount(entity: PasswordEntity, urlMatches: (String) -> Boolean): AutofillAccount? {
+        val url = EncryptedField.decrypt(entity.url, fieldContext(entity.id, "url"))
+        if (!urlMatches(url)) return null
+        return AutofillAccount(
+            id = entity.id,
+            title = EncryptedField.decrypt(entity.title, fieldContext(entity.id, "title")),
+            username = EncryptedField.decrypt(entity.username, fieldContext(entity.id, "username")),
+            url = url
+        )
+    }
+
+    internal suspend fun getAutofillPassword(account: AutofillAccount, generation: Long): String? =
+        SessionManager.withActiveSession {
+            SessionManager.requireActiveSession(generation)
+            val entity = passwordDao.getById(account.id) ?: return@withActiveSession null
+            if (entity.deletedAt != 0L || autofillAccount(entity) { it == account.url } != account) {
+                return@withActiveSession null
+            }
+            decryptRequired(entity.encryptedPassword, "password", entity.id)
         }
 
     /** Bulk insert used by import. Each [DecryptedPassword] is encrypted before storage. */

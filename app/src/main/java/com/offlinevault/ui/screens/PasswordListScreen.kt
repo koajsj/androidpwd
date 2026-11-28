@@ -14,6 +14,8 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
@@ -113,6 +115,8 @@ import com.offlinevault.viewmodel.SortOrder
 import com.offlinevault.viewmodel.ListFilter
 import com.offlinevault.ui.components.VaultTextField
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import java.util.Locale
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -184,20 +188,21 @@ fun PasswordListScreen(
         }
     }
 
-    fun handleImportText(text: String, sourceName: String = "") {
-        if (text.isBlank()) {
+    fun showImportOptions(text: String, kind: ImportFormatDetector.Kind) {
+        if (kind == ImportFormatDetector.Kind.EMPTY) {
             toast("导入内容为空")
             return
         }
-        if (!FileIo.isTextWithinImportLimit(text)) {
+        if (kind == ImportFormatDetector.Kind.TOO_LARGE) {
             toast("导入内容超过 10 MB 限制")
             return
         }
-        if (ImportFormatDetector.looksLikeCsv(sourceName, text)) {
-            viewModel.yulanCsvDaoru(text) { result ->
+        if (kind == ImportFormatDetector.Kind.CSV) {
+            val targetVaultId = viewModel.dangqianMimakuId()
+            viewModel.yulanCsvDaoru(text, targetVaultId) { result ->
                 val preview = result.preview
                 if (preview != null) {
-                    pendingImportAction = ListPendingImportAction.Csv(text)
+                    pendingImportAction = ListPendingImportAction.Csv(text, targetVaultId)
                     pendingImportPreview = preview
                 } else {
                     toast(result.errorMessage ?: "无法预览 CSV")
@@ -209,10 +214,19 @@ fun PasswordListScreen(
         }
     }
 
+    suspend fun handleImportText(text: String, sourceName: String, generation: Long) {
+        val kind = withContext(Dispatchers.Default) { ImportFormatDetector.inspect(sourceName, text) }
+        try {
+            SessionManager.withActiveSessionNow(generation) { showImportOptions(text, kind) }
+        } catch (_: com.offlinevault.security.VaultLockedException) {
+            toast("密码库已锁定，请解锁后重新导入")
+        }
+    }
+
     fun executePendingImport(strategy: com.offlinevault.data.backup.ImportConflictStrategy) {
         when (val action = pendingImportAction) {
             is ListPendingImportAction.Csv -> {
-                viewModel.daoruCsv(action.content, strategy) { importToast(it) }
+                viewModel.daoruCsv(action.content, action.vaultId, strategy) { importToast(it) }
             }
             is ListPendingImportAction.Json -> {
                 viewModel.daoruJson(action.content, action.password, strategy) { importToast(it) }
@@ -226,20 +240,25 @@ fun PasswordListScreen(
     fun handlePickedUri(uri: Uri?) {
         LockGuard.suppressNextBackground = false
         if (uri == null) return
+        val generation = SessionManager.sessionGeneration
         // The activity may have auto-locked while the system picker was in front. Do not retain a
         // selected backup or attempt an import after the in-memory data-encryption key is cleared.
         if (!SessionManager.isUnlocked) {
             toast("密码库已锁定，请解锁后重新导入")
             return
         }
-        FilePickerCompat.persistReadPermission(context, uri)
         scope.launch {
-            val text = FileIo.readText(context, uri)
+            val text = try {
+                FileIo.readText(context, uri, generation)
+            } catch (_: com.offlinevault.security.VaultLockedException) {
+                toast("密码库已锁定，请解锁后重新导入")
+                return@launch
+            }
             if (text == null) {
                 toast("无法读取文件，或文件超过 10 MB")
                 return@launch
             }
-            handleImportText(text, uri.toString())
+            handleImportText(text, uri.toString(), generation)
         }
     }
 
@@ -255,7 +274,8 @@ fun PasswordListScreen(
     val getContentLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.StartActivityForResult()
     ) { result ->
-        handlePickedUri(FilePickerCompat.extractUri(result.data))
+        if (result.resultCode == android.app.Activity.RESULT_OK) handlePickedUri(FilePickerCompat.extractUri(result.data))
+        else handlePickedUri(null)
     }
 
     fun launchImport() {
@@ -523,6 +543,7 @@ fun PasswordListScreen(
                         .fillMaxWidth()
                         .heightIn(max = 360.dp)
                         .verticalScroll(rememberScrollState())
+                        .selectableGroup()
                 ) {
                     Text(
                         "选择要查看的密码库。每个密码库的数据独立保存。",
@@ -535,20 +556,23 @@ fun PasswordListScreen(
                             Modifier
                                 .fillMaxWidth()
                                 .clip(RoundedCornerShape(10.dp))
-                                .clickable {
-                                    viewModel.qiehuanMimaku(vault.id)
-                                    showVaultPicker = false
-                                }
+                                .heightIn(min = 48.dp)
+                                .selectable(
+                                    selected = vault.id == viewModel.dangqianMimakuId(),
+                                    role = androidx.compose.ui.semantics.Role.RadioButton,
+                                    onClick = {
+                                        viewModel.qiehuanMimaku(vault.id)
+                                        showVaultPicker = false
+                                    }
+                                )
                                 .padding(vertical = 4.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             RadioButton(
                                 selected = vault.id == viewModel.dangqianMimakuId(),
-                                onClick = {
-                                    viewModel.qiehuanMimaku(vault.id)
-                                    showVaultPicker = false
-                                }
+                                onClick = null
                             )
+                            Spacer(Modifier.size(12.dp))
                             Text(
                                 vault.name,
                                 modifier = Modifier.weight(1f),
@@ -731,7 +755,8 @@ fun PasswordListScreen(
             onDismiss = { showPasteImport = false },
             onImport = { content ->
                 showPasteImport = false
-                handleImportText(content)
+                val generation = SessionManager.sessionGeneration
+                scope.launch { handleImportText(content, "", generation) }
             }
         )
     }
@@ -767,7 +792,7 @@ fun PasswordListScreen(
 
 private sealed interface ListPendingImportAction {
     data class Json(val content: String, val password: String) : ListPendingImportAction
-    data class Csv(val content: String) : ListPendingImportAction
+    data class Csv(val content: String, val vaultId: String) : ListPendingImportAction
 }
 
 @Composable

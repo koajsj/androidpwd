@@ -482,6 +482,7 @@ class PasswordListViewModel(
     fun dangqianMimakuId(): String = mimakuId.value
 
     fun yulanJsonDaoru(neirong: String, mima: String, huidiao: (ImportPreviewPayload) -> Unit) {
+        val generation = SessionManager.sessionGeneration
         viewModelScope.launch {
             val jieguo = try {
                 ImportPreviewPayload(
@@ -492,23 +493,25 @@ class PasswordListViewModel(
             } catch (_: Exception) {
                 ImportPreviewPayload(errorMessage = "无法预览备份：密码错误、格式无效或文件已损坏")
             }
-            huidiao(jieguo)
+            publishForSession(generation) { huidiao(jieguo) }
         }
     }
 
-    fun yulanCsvDaoru(neirong: String, huidiao: (ImportPreviewPayload) -> Unit) {
+    fun yulanCsvDaoru(neirong: String, mubiao: String, huidiao: (ImportPreviewPayload) -> Unit) {
+        val generation = SessionManager.sessionGeneration
         viewModelScope.launch {
             val jieguo = try {
-                val mubiao = mimakuId.value
                 ImportPreviewPayload(
                     preview = withContext(Dispatchers.Default) { beifenGuanli.previewChromeCsv(neirong, mubiao) }
                 )
             } catch (e: CancellationException) {
                 throw e
-            } catch (e: Exception) {
+            } catch (e: IllegalArgumentException) {
                 ImportPreviewPayload(errorMessage = e.message ?: "无法预览 CSV")
+            } catch (_: Exception) {
+                ImportPreviewPayload(errorMessage = "无法预览 CSV")
             }
-            huidiao(jieguo)
+            publishForSession(generation) { huidiao(jieguo) }
         }
     }
 
@@ -523,7 +526,9 @@ class PasswordListViewModel(
             val generation = SessionManager.sessionGeneration
             val completed = AtomicBoolean(false)
             val jieguo = try {
-                withContext(Dispatchers.Default) { beifenGuanli.importJsonBackup(neirong, mima, celue).also { completed.set(true) } }
+                withContext(Dispatchers.Default) {
+                    beifenGuanli.importJsonBackup(neirong, mima, celue, generation).also { completed.set(true) }
+                }
             } catch (e: CancellationException) {
                 // The acknowledgement can be lost at the dispatcher boundary; never replay.
                 beifenGuanli.requireImportResultReview(generation)
@@ -546,6 +551,7 @@ class PasswordListViewModel(
 
     fun daoruCsv(
         neirong: String,
+        mubiao: String,
         celue: ImportConflictStrategy = ImportConflictStrategy.SKIP,
         huidiao: (ImportResult) -> Unit
     ) {
@@ -554,8 +560,9 @@ class PasswordListViewModel(
             val generation = SessionManager.sessionGeneration
             val completed = AtomicBoolean(false)
             val jieguo = try {
-                val mubiao = mimakuId.value
-                withContext(Dispatchers.Default) { beifenGuanli.importChromeCsv(neirong, mubiao, celue).also { completed.set(true) } }
+                withContext(Dispatchers.Default) {
+                    beifenGuanli.importChromeCsv(neirong, mubiao, celue, generation).also { completed.set(true) }
+                }
             } catch (e: CancellationException) {
                 // The acknowledgement can be lost at the dispatcher boundary; never replay.
                 beifenGuanli.requireImportResultReview(generation)

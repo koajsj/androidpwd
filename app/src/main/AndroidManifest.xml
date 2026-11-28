@@ -8,8 +8,8 @@
     <!--
       This app is fully offline and must never reach the network. We not only avoid declaring these
       permissions, we actively STRIP them from the merged manifest with tools:node="remove" so that
-      NO transitive dependency can sneak network/exfiltration access in. With INTERNET absent the OS
-      makes it physically impossible for the app (or any bundled code) to upload the user's data.
+      dependencies cannot grant the app direct network access. A user-selected document provider
+      or autofill recipient still has its own permissions and trust boundary.
     -->
     <uses-permission android:name="android.permission.INTERNET" tools:node="remove" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" tools:node="remove" />
@@ -43,6 +43,7 @@
         <activity
             android:name=".autofill.AutofillSearchActivity"
             android:exported="false"
+            android:windowSoftInputMode="adjustResize"
             android:theme="@style/Theme.OfflineVault.Starting" />
 
         <!-- App-private fallback for clearing an app-owned sensitive clipboard clip. -->

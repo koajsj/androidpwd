@@ -5,8 +5,10 @@ import com.google.gson.JsonParser
 import com.offlinevault.autofill.OriginMatcher
 import com.offlinevault.data.db.AppDatabase
 import com.offlinevault.data.model.VaultEntity
+import com.offlinevault.data.model.PasswordEntity
 import com.offlinevault.data.model.CustomField
 import com.offlinevault.data.model.CustomFieldCodec
+import com.offlinevault.data.model.TagCodec
 import com.offlinevault.data.repository.DecryptedPassword
 import com.offlinevault.data.repository.DatabaseWriteGate
 import com.offlinevault.data.repository.DatabaseWriteOutcomeException
@@ -46,6 +48,8 @@ class BackupManager(
         private const val MAX_IMPORT_VAULTS = 1_000
         private const val MAX_IMPORT_ITEMS = 50_000
         private const val MAX_CSV_ROWS = MAX_IMPORT_ITEMS + 1
+        private const val OWN_CSV_VERSION_COLUMN = "offline_vault_csv_version"
+        private const val OWN_CSV_VERSION = "1"
         private const val MAX_CSV_COLUMNS = 128
         private const val MAX_VAULT_ID_CHARS = 200
         private const val MAX_VAULT_NAME_CHARS = 40
@@ -59,9 +63,8 @@ class BackupManager(
         private const val MAX_TAG_CHARS = 256
         private const val MAX_CSV_FIELD_CHARS = 1024 * 1024
         private const val PREVIEW_SAMPLE_LIMIT = 5
-        // Keep encryption and Room's transaction footprint bounded on low-memory devices. A
-        // failed batch is retried item by item, so one malformed external record never discards
-        // the rest of a large import.
+        // Bound each encryption batch. Invalid input rows are counted during preparation;
+        // an unexpected write failure must abort the transaction instead of replaying writes.
         private const val IMPORT_WRITE_BATCH_SIZE = 200
         private const val NEW_IMPORT_VAULT_PLACEHOLDER = "__new_vault__"
         private const val PENDING_IMPORT_ID_PREFIX = "__pending_import__"
@@ -136,10 +139,19 @@ class BackupManager(
         require(backupPassword.length >= MIN_BACKUP_PASSWORD_LENGTH) {
             "备份密码至少需要 $MIN_BACKUP_PASSWORD_LENGTH 个字符"
         }
-        val vaults = vaultRepository.allOnce().map { BackupVault(it.id, it.name, it.icon) }
+        // Capture both tables in one Room snapshot, then encrypt and serialize after it closes.
+        // The credential rows in this pair are still encrypted and include every active item.
+        suspend fun readSnapshot() =
+            vaultRepository.allOnce().map { BackupVault(it.id, it.name, it.icon) } to
+                passwordRepository.encryptedBackupRows()
+        val (vaults, credentials) = if (database != null) {
+            database.withTransaction { readSnapshot() }
+        } else {
+            readSnapshot()
+        }
         require(vaults.size <= MAX_IMPORT_VAULTS) { "密码库数量过多，无法导出" }
         validateBackup(BackupData(vaults, emptyList()))?.let { throw IllegalArgumentException(it) }
-        val plainBytes = buildPlainBackupBytes(vaults)
+        val plainBytes = buildPlainBackupBytes(vaults, credentials)
         val salt = CryptoManager.newSalt()
         val kdf = KdfVersions.current()
         val iterations = kdf.iterations
@@ -200,7 +212,7 @@ class BackupManager(
      * Serializes directly to UTF-8 while decrypting one row at a time. This avoids a complete
      * DecryptedPassword list, BackupItem list and immutable UTF-16 JSON String existing together.
      */
-    private suspend fun buildPlainBackupBytes(vaults: List<BackupVault>): ByteArray {
+    private suspend fun buildPlainBackupBytes(vaults: List<BackupVault>, credentials: List<PasswordEntity>): ByteArray {
         val output = WipeableByteArrayOutputStream()
         val writer = JsonWriter(OutputStreamWriter(output, Charsets.UTF_8))
         return try {
@@ -216,7 +228,7 @@ class BackupManager(
             writer.endArray()
             writer.name("items").beginArray()
             var itemCount = 0
-            passwordRepository.forEachDecrypted { item ->
+            passwordRepository.forEachDecrypted(credentials) { item ->
                 itemCount++
                 require(itemCount <= MAX_IMPORT_ITEMS) { "密码项目过多，无法导出" }
                 requireExportable(item)
@@ -271,18 +283,18 @@ class BackupManager(
     suspend fun importJsonBackup(
         content: String,
         backupPassword: String,
-        strategy: ImportConflictStrategy = ImportConflictStrategy.SKIP
+        strategy: ImportConflictStrategy = ImportConflictStrategy.SKIP,
+        generation: Long = SessionManager.requireActiveSession()
     ): ImportResult = importMutex.withLock {
-        val generation = SessionManager.requireActiveSession()
+        SessionManager.requireActiveSession(generation)
         if (importNeedsReview(generation)) return ImportResult(0, 0, 0,
             listOf("上次导入结果需核对，请先查看密码库，再锁定并重新解锁后继续导入"))
         val backupData: BackupData
-        val prepared: PreparedImport
         try {
             // Parse once. Repeating PBKDF2 + AES-GCM merely to retrieve the vault rows makes
             // encrypted imports needlessly slow on older phones.
             backupData = parseEncryptedBackupData(content, backupPassword)
-            prepared = prepareJsonImport(backupData)
+            validateBackup(backupData)?.let { throw IllegalArgumentException(it) }
         } catch (e: CancellationException) {
             throw e
         } catch (e: VaultLockedException) {
@@ -295,19 +307,12 @@ class BackupManager(
 
         return importInTransaction(generation) {
             SessionManager.requireActiveSession(generation)
-            val vaultsById = vaultRepository.allOnce().associateBy { it.id }.toMutableMap()
+            val existingVaults = vaultRepository.allOnce()
+            val prepared = prepareJsonImport(backupData, existingVaults)
+            val existingIds = existingVaults.mapTo(hashSetOf()) { it.id }
             for (vault in backupData.vaults) {
-                if (vault.id in vaultsById) continue
-                try {
-                    val created = VaultEntity(id = vault.id, name = vault.name, icon = vault.icon)
-                    vaultRepository.insertImported(created)
-                    vaultsById[vault.id] = created
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (e: VaultLockedException) {
-                    throw e
-                } catch (_: Exception) {
-                    // Import continues; the candidate-preparation phase already reroutes orphan rows.
+                if (vault.id !in existingIds) {
+                    vaultRepository.insertImported(VaultEntity(id = vault.id, name = vault.name, icon = vault.icon))
                 }
             }
             importPrepared(prepared, strategy)
@@ -323,18 +328,28 @@ class BackupManager(
      */
     suspend fun buildCsvForVault(vaultId: String, slim: Boolean = false): String = SessionManager.withActiveSession {
         val items = passwordRepository.decryptedForVault(vaultId)
+        require(items.size <= MAX_IMPORT_ITEMS) { "CSV 中的项目数量过多" }
         require(!slim || items.none { it.customFields.isNotEmpty() }) {
             "浏览器 CSV 无法保存自定义字段或 TOTP，请选择完整 CSV 或加密 JSON"
         }
         val sb = StringBuilder()
         val header = if (slim) listOf("name", "url", "username", "password")
-        else listOf("name", "url", "username", "password", "note", "tags", "custom_fields")
+        else listOf("name", "url", "username", "password", "note", "tags", "custom_fields", OWN_CSV_VERSION_COLUMN)
         sb.append(CsvUtils.buildRow(header)).append("\n")
         for (item in items) {
+            coroutineContext.ensureActive()
             requireExportable(item)
-            val row = if (slim) listOf(item.title, item.url, item.username, item.password)
-            else listOf(item.title, item.url, item.username, item.password, item.note, item.tags.joinToString("|"), CustomFieldCodec.encode(item.customFields))
-            sb.append(CsvUtils.buildRow(row)).append("\n")
+            val credentials = listOf(item.title, item.url, item.username, item.password)
+            // A browser cannot undo spreadsheet guards. Refuse a lossy browser export rather than
+            // generating a file which imports a different password (or skipping the safeguard).
+            require(!slim || credentials.none(CsvUtils::startsLikeFormula)) {
+                "浏览器 CSV 无法无损导出部分字段，请选择完整 CSV 或加密 JSON"
+            }
+            val row = if (slim) credentials else credentials + listOf(
+                item.note, TagCodec.encode(item.tags), CustomFieldCodec.encode(item.customFields), OWN_CSV_VERSION
+            )
+            require(row.all { it.length < MAX_CSV_FIELD_CHARS }) { "CSV 字段超过导入限制" }
+            sb.append(CsvUtils.buildRow(row, reversible = !slim)).append("\n")
             require(sb.length <= com.offlinevault.utils.FileIo.MAX_IMPORT_BYTES) { "CSV 超过 10 MB 导入上限" }
         }
         sb.toString().also {
@@ -352,9 +367,10 @@ class BackupManager(
     suspend fun importChromeCsv(
         content: String,
         targetVaultId: String,
-        strategy: ImportConflictStrategy = ImportConflictStrategy.SKIP
+        strategy: ImportConflictStrategy = ImportConflictStrategy.SKIP,
+        generation: Long = SessionManager.requireActiveSession()
     ): ImportResult = importMutex.withLock {
-        val generation = SessionManager.requireActiveSession()
+        SessionManager.requireActiveSession(generation)
         if (importNeedsReview(generation)) return ImportResult(0, 0, 0,
             listOf("上次导入结果需核对，请先查看密码库，再锁定并重新解锁后继续导入"))
         val prepared = try {
@@ -373,10 +389,7 @@ class BackupManager(
         }
         return importInTransaction(generation) {
             SessionManager.requireActiveSession(generation)
-            val effectiveTargetVaultId = resolveCsvImportVaultId(
-                prepared = prepared,
-                requestedVaultId = targetVaultId
-            )
+            val effectiveTargetVaultId = resolveCsvImportVaultId(targetVaultId)
             val normalized = prepared.copy(
                 candidates = prepared.candidates.map { it.copy(vaultId = effectiveTargetVaultId) }
             )
@@ -388,14 +401,12 @@ class BackupManager(
 
     private suspend fun prepareJsonImport(content: String, backupPassword: String): PreparedImport {
         val data = parseEncryptedBackupData(content, backupPassword)
-        return prepareJsonImport(data)
+        validateBackup(data)?.let { throw IllegalArgumentException(it) }
+        return prepareJsonImport(data, vaultRepository.allOnce())
     }
 
-    /** Builds the import plan from an already parsed backup to avoid duplicate KDF work. */
-    private suspend fun prepareJsonImport(data: BackupData): PreparedImport {
-        validateBackup(data)?.let { throw IllegalArgumentException(it) }
-
-        val existingVaults = vaultRepository.allOnce()
+    /** Builds the plan from a validated backup and the current vaults. */
+    private suspend fun prepareJsonImport(data: BackupData, existingVaults: List<VaultEntity>): PreparedImport {
         val existingVaultIds = existingVaults.mapTo(linkedSetOf()) { it.id }
         val backupVaultById = data.vaults.associateBy { it.id }
         val effectiveVaultIds = linkedSetOf<String>().apply {
@@ -469,6 +480,7 @@ class BackupManager(
         if (rows.size > MAX_CSV_ROWS) throw IllegalArgumentException("CSV 中的项目数量过多")
 
         val existingVault = targetVaultId.takeIf { it.isNotBlank() }?.let { vaultRepository.getById(it) }
+        require(targetVaultId.isBlank() || existingVault != null) { "所选密码库已不存在，请重新选择" }
         val effectiveVaultId = existingVault?.id ?: targetVaultId.ifBlank { NEW_IMPORT_VAULT_PLACEHOLDER }
         val targetLabel = existingVault?.name ?: "已导入（将新建）"
 
@@ -476,10 +488,12 @@ class BackupManager(
         val nameIdx = header.indexOfAny("name", "title", "网站名称", "名称", "标题")
         val urlIdx = header.indexOfAny("url", "origin_url", "action_url", "login_url", "website", "site", "网址", "网站")
         val userIdx = header.indexOfAny("username", "user", "login", "email", "login_username", "账号", "用户名", "邮箱")
-        val passIdx = header.indexOfAny("password", "pass", "login_password", "密码")
+        val passIdx = header.indexOfAny(*CsvUtils.passwordHeaders)
         val noteIdx = header.indexOfAny("note", "notes", "备注")
         val tagsIdx = header.indexOfAny("tags", "tag", "标签")
         val fieldsIdx = header.indexOfAny("custom_fields")
+        val versionIdx = header.indexOf(OWN_CSV_VERSION_COLUMN)
+        val ownCsv = versionIdx >= 0
 
         if (passIdx < 0) throw IllegalArgumentException("CSV 中缺少 “password” 列")
 
@@ -488,14 +502,18 @@ class BackupManager(
         for (row in rows.drop(1)) {
             coroutineContext.ensureActive()
             try {
-                fun at(index: Int) = if (index in row.indices) row[index].trim() else ""
+                require(!ownCsv || row.getOrNull(versionIdx) == OWN_CSV_VERSION)
+                fun at(index: Int): String {
+                    val value = row.getOrNull(index).orEmpty()
+                    return if (ownCsv) CsvUtils.restoreOwnField(value) else value.trim()
+                }
                 val title = at(nameIdx).ifEmpty { at(urlIdx).ifEmpty { "已导入" } }
                 val username = at(userIdx)
                 // Spaces are significant in credentials, even if other CSV metadata is trimmed.
-                val password = row.getOrNull(passIdx).orEmpty()
+                val password = if (ownCsv) at(passIdx) else row.getOrNull(passIdx).orEmpty()
                 val url = at(urlIdx)
                 val note = at(noteIdx)
-                val tags = at(tagsIdx).split("|", ",").map { it.trim() }.filter { it.isNotEmpty() }
+                val tags = if (ownCsv) TagCodec.decode(at(tagsIdx)) else TagCodec.normalize(at(tagsIdx).split('|', ','))
                 if (password.isEmpty() && username.isEmpty() ||
                     !isValidCandidateFields(title, username, password, url, tags, note)
                 ) {
@@ -563,142 +581,96 @@ class BackupManager(
     ): ImportResult {
         var imported = 0
         var skipped = 0
-        var failed = prepared.invalidItems
         var updated = 0
-        val errors = mutableListOf<String>()
 
         val candidatesByVault = prepared.candidates.groupBy { it.vaultId }
         for ((vaultId, vaultCandidates) in candidatesByVault) {
-            try {
-                when (strategy) {
-                    ImportConflictStrategy.SKIP -> {
-                        val seen = buildCandidateIndex(passwordRepository.decryptedForVaultSkippingCorrupt(vaultId))
-                        val toInsert = mutableListOf<DecryptedPassword>()
-                        for (candidate in vaultCandidates) {
-                            coroutineContext.ensureActive()
-                            if (findMatchingExisting(seen, candidate) != null) {
-                                skipped++
-                            } else {
-                                toInsert += candidate.toDecrypted()
-                                indexCandidate(seen, candidate)
-                            }
+            when (strategy) {
+                ImportConflictStrategy.SKIP -> {
+                    val seen = buildCandidateIndex(passwordRepository.decryptedForVaultSkippingCorrupt(vaultId))
+                    val toInsert = mutableListOf<DecryptedPassword>()
+                    for (candidate in vaultCandidates) {
+                        coroutineContext.ensureActive()
+                        if (findMatchingExisting(seen, candidate) != null) {
+                            skipped++
+                        } else {
+                            toInsert += candidate.toDecrypted()
+                            indexCandidate(seen, candidate)
                         }
-                        imported += insertCandidates(vaultId, toInsert, errors).also { if (it < toInsert.size) failed += toInsert.size - it }
                     }
-
-                    ImportConflictStrategy.KEEP_BOTH -> {
-                        val toInsert = vaultCandidates.map {
-                            coroutineContext.ensureActive()
-                            it.toDecrypted()
-                        }
-                        imported += insertCandidates(vaultId, toInsert, errors).also { if (it < toInsert.size) failed += toInsert.size - it }
-                    }
-
-                    ImportConflictStrategy.OVERWRITE -> {
-                        val seen = buildCandidateIndex(passwordRepository.decryptedForVaultSkippingCorrupt(vaultId))
-                        val pendingCreates = linkedMapOf<String, DecryptedPassword>()
-                        var tempCounter = 0
-
-                        for (candidate in vaultCandidates) {
-                            coroutineContext.ensureActive()
-                            val existing = findMatchingExisting(seen, candidate)
-                            if (existing != null) {
-                                if (existing.id.startsWith(PENDING_IMPORT_ID_PREFIX)) {
-                                    // The later duplicate replaces the pending row; account for the
-                                    // superseded input so result totals still match the preview.
-                                    skipped++
-                                    val replacement = candidate.toDecrypted(existing.id)
-                                    pendingCreates[existing.id] = replacement
-                                    removeIndexedExisting(seen, existing)
-                                    indexExisting(seen, replacement)
-                                } else {
-                                    try {
-                                        passwordRepository.save(
-                                            id = existing.id,
-                                            vaultId = vaultId,
-                                            title = candidate.title,
-                                            username = candidate.username,
-                                            password = candidate.password,
-                                            url = candidate.url,
-                                            tags = candidate.tags,
-                                            note = candidate.note,
-                                            favorite = candidate.favorite,
-                                            customFields = candidate.customFields
-                                        )
-                                        updated++
-                                        removeIndexedExisting(seen, existing)
-                                        indexExisting(seen, candidate.toDecrypted(existing.id))
-                                    } catch (e: CancellationException) {
-                                        throw e
-                                    } catch (e: VaultLockedException) {
-                                        throw e
-                                    } catch (_: Exception) {
-                                        failed++
-                                        errors += "部分项目覆盖失败"
-                                    }
-                                }
-                            } else {
-                                val pendingId = "$PENDING_IMPORT_ID_PREFIX:$vaultId:${tempCounter++}"
-                                val pending = candidate.toDecrypted(pendingId)
-                                pendingCreates[pendingId] = pending
-                                indexExisting(seen, pending)
-                            }
-                        }
-                        val toInsert = pendingCreates.values.toList()
-                        imported += insertCandidates(vaultId, toInsert, errors).also { if (it < toInsert.size) failed += toInsert.size - it }
-                    }
+                    imported += insertCandidates(vaultId, toInsert)
                 }
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: VaultLockedException) {
-                throw e
-            } catch (_: Exception) {
-                failed += vaultCandidates.size
-                errors += "密码库导入失败"
+
+                ImportConflictStrategy.KEEP_BOTH -> {
+                    val toInsert = vaultCandidates.map {
+                        coroutineContext.ensureActive()
+                        it.toDecrypted()
+                    }
+                    imported += insertCandidates(vaultId, toInsert)
+                }
+
+                ImportConflictStrategy.OVERWRITE -> {
+                    val seen = buildCandidateIndex(passwordRepository.decryptedForVaultSkippingCorrupt(vaultId))
+                    val pendingCreates = linkedMapOf<String, DecryptedPassword>()
+                    var tempCounter = 0
+
+                    for (candidate in vaultCandidates) {
+                        coroutineContext.ensureActive()
+                        val existing = findMatchingExisting(seen, candidate)
+                        if (existing != null) {
+                            if (existing.id.startsWith(PENDING_IMPORT_ID_PREFIX)) {
+                                // The later duplicate replaces the pending row; account for the
+                                // superseded input so result totals still match the preview.
+                                skipped++
+                                val replacement = candidate.toDecrypted(existing.id)
+                                pendingCreates[existing.id] = replacement
+                                removeIndexedExisting(seen, existing)
+                                indexExisting(seen, replacement)
+                            } else {
+                                passwordRepository.save(
+                                    id = existing.id,
+                                    vaultId = vaultId,
+                                    title = candidate.title,
+                                    username = candidate.username,
+                                    password = candidate.password,
+                                    url = candidate.url,
+                                    tags = candidate.tags,
+                                    note = candidate.note,
+                                    favorite = candidate.favorite,
+                                    customFields = candidate.customFields
+                                )
+                                updated++
+                                removeIndexedExisting(seen, existing)
+                                indexExisting(seen, candidate.toDecrypted(existing.id))
+                            }
+                        } else {
+                            val pendingId = "$PENDING_IMPORT_ID_PREFIX:$vaultId:${tempCounter++}"
+                            val pending = candidate.toDecrypted(pendingId)
+                            pendingCreates[pendingId] = pending
+                            indexExisting(seen, pending)
+                        }
+                    }
+                    val toInsert = pendingCreates.values.toList()
+                    imported += insertCandidates(vaultId, toInsert)
+                }
             }
         }
 
         return ImportResult(
             imported = imported,
             skippedDuplicates = skipped,
-            failed = failed,
-            errors = errors,
+            failed = prepared.invalidItems,
+            errors = emptyList(),
             updated = updated
         )
     }
 
-    private suspend fun insertCandidates(
-        vaultId: String,
-        items: List<DecryptedPassword>,
-        errors: MutableList<String>
-    ): Int {
-        if (items.isEmpty()) return 0
+    private suspend fun insertCandidates(vaultId: String, items: List<DecryptedPassword>): Int {
         var inserted = 0
         for (batch in items.chunked(IMPORT_WRITE_BATCH_SIZE)) {
-            try {
-                inserted += passwordRepository.importDecrypted(vaultId, batch)
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: VaultLockedException) {
-                throw e
-            } catch (_: Exception) {
-                // Room's batch insert is transactional: retry this small batch one by one so a
-                // malformed external row cannot discard its valid neighbours.
-                batch.forEach { item ->
-                    try {
-                        passwordRepository.importDecrypted(vaultId, listOf(item))
-                        inserted++
-                    } catch (e: CancellationException) {
-                        throw e
-                    } catch (e: VaultLockedException) {
-                        throw e
-                    } catch (_: Exception) {
-                        // Counted by the caller; never expose imported credential content here.
-                    }
-                }
-            }
+            coroutineContext.ensureActive()
+            inserted += passwordRepository.importDecrypted(vaultId, batch)
         }
-        if (inserted < items.size) errors += "部分项目导入失败"
         return inserted
     }
 
@@ -712,19 +684,11 @@ class BackupManager(
         return result
     }
 
-    private suspend fun resolveCsvImportVaultId(
-        prepared: PreparedImport,
-        requestedVaultId: String
-    ): String {
-        val preparedVaultId = prepared.candidates.firstOrNull()?.vaultId.orEmpty()
-        if (preparedVaultId.isNotBlank() &&
-            preparedVaultId != NEW_IMPORT_VAULT_PLACEHOLDER &&
-            vaultRepository.getById(preparedVaultId) != null
-        ) {
-            return preparedVaultId
-        }
-        if (requestedVaultId.isNotBlank() && vaultRepository.getById(requestedVaultId) != null) {
-            return requestedVaultId
+    private suspend fun resolveCsvImportVaultId(requestedVaultId: String): String {
+        if (requestedVaultId.isNotBlank()) {
+            return requireNotNull(vaultRepository.getById(requestedVaultId)) {
+                "所选密码库已不存在，请重新选择"
+            }.id
         }
         return vaultRepository.create("已导入", "lock").id
     }

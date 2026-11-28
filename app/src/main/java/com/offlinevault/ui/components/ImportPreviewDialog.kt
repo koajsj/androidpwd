@@ -1,11 +1,15 @@
 package com.offlinevault.ui.components
 
-import androidx.compose.foundation.clickable
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.MaterialTheme
@@ -19,6 +23,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.offlinevault.data.backup.ImportConflictStrategy
@@ -45,7 +50,7 @@ fun ImportPreviewDialog(
         onDismissRequest = onDismiss,
         title = { Text("导入预览") },
         text = {
-            Column {
+            Column(Modifier.verticalScroll(rememberScrollState())) {
                 Text(preview.formatLabel, style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.SemiBold)
                 Spacer(Modifier.height(6.dp))
                 Text("目标：${preview.targetLabel}", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -71,24 +76,26 @@ fun ImportPreviewDialog(
                     }
                 }
                 Spacer(Modifier.height(12.dp))
-                StrategyOption(
-                    title = "跳过重复",
-                    subtitle = "保留现有项目，仅导入新项目",
-                    selected = strategy == ImportConflictStrategy.SKIP,
-                    onSelect = { strategy = ImportConflictStrategy.SKIP }
-                )
-                StrategyOption(
-                    title = "覆盖已有",
-                    subtitle = "用导入内容更新同网址或同标题且同用户名的现有项目",
-                    selected = strategy == ImportConflictStrategy.OVERWRITE,
-                    onSelect = { strategy = ImportConflictStrategy.OVERWRITE }
-                )
-                StrategyOption(
-                    title = "保留两份",
-                    subtitle = "重复项目也会再导入一份",
-                    selected = strategy == ImportConflictStrategy.KEEP_BOTH,
-                    onSelect = { strategy = ImportConflictStrategy.KEEP_BOTH }
-                )
+                Column(Modifier.selectableGroup()) {
+                    StrategyOption(
+                        title = "跳过重复",
+                        subtitle = "保留现有项目，仅导入新项目",
+                        selected = strategy == ImportConflictStrategy.SKIP,
+                        onSelect = { strategy = ImportConflictStrategy.SKIP }
+                    )
+                    StrategyOption(
+                        title = "覆盖已有",
+                        subtitle = "更新同一目标和账号下匹配的现有项目",
+                        selected = strategy == ImportConflictStrategy.OVERWRITE,
+                        onSelect = { strategy = ImportConflictStrategy.OVERWRITE }
+                    )
+                    StrategyOption(
+                        title = "保留两份",
+                        subtitle = "重复项目也会再导入一份",
+                        selected = strategy == ImportConflictStrategy.KEEP_BOTH,
+                        onSelect = { strategy = ImportConflictStrategy.KEEP_BOTH }
+                    )
+                }
             }
         },
         confirmButton = {
@@ -110,12 +117,13 @@ private fun StrategyOption(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .clickable(onClick = onSelect)
+            .heightIn(min = 48.dp)
+            .selectable(selected = selected, role = Role.RadioButton, onClick = onSelect)
             .padding(vertical = 6.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        RadioButton(selected = selected, onClick = onSelect)
-        Column {
+        RadioButton(selected = selected, onClick = null)
+        Column(Modifier.padding(start = 12.dp)) {
             Text(title, style = MaterialTheme.typography.bodyLarge)
             Text(subtitle, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }

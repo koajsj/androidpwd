@@ -146,7 +146,7 @@ object ClipboardHelper {
         pendingClear = null
         // A BroadcastReceiver is not a foreground clipboard reader either, so repeated alarms
         // cannot make progress and only waste battery. Keep the persisted marker; the visible
-        // activities call restorePendingSensitiveClear() from onStart and retry immediately.
+        // activities retry when their window gets focus again.
         cancelScheduledClear(context)
     }
 

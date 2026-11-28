@@ -110,6 +110,35 @@ class MigrationTest {
     }
 
     @Test
+    fun storageFailureDuringImportRollsBackVaultAndDoesNotRetryRows() = runBlocking {
+        SessionManager.unlock(CryptoManager.newDataEncryptionKey())
+        val database = AppDatabase.openForMigrationTest(context, testDb)
+        try {
+            val vaultRepository = VaultRepository(database.vaultDao())
+            val original = vaultRepository.ensureDefault()
+            var writes = 0
+            val dao = object : PasswordDao by database.passwordDao() {
+                override suspend fun insertAll(items: List<PasswordEntity>) {
+                    writes++
+                    database.passwordDao().insertAll(items)
+                    throw IllegalStateException("synthetic storage failure")
+                }
+            }
+            val manager = BackupManager(vaultRepository, PasswordRepository(dao, database), database)
+            assertThrows(IllegalStateException::class.java) {
+                runBlocking {
+                    manager.importChromeCsv("name,url,username,password\nExample,https://example.com,user,secret", "")
+                }
+            }
+            assertEquals(1, writes)
+            assertEquals(listOf(original.id), database.vaultDao().getAllVaultsOnce().map { it.id })
+            assertTrue(database.passwordDao().getAllIncludingTrashedOnce().isEmpty())
+        } finally {
+            database.close()
+        }
+    }
+
+    @Test
     fun closingHistoryCancelsAnInflightPlaintextRead() = runBlocking {
         SessionManager.unlock(CryptoManager.newDataEncryptionKey())
         val database = AppDatabase.openForMigrationTest(context, testDb)

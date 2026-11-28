@@ -87,7 +87,7 @@ fun RecoverScreen(
         Text("恢复访问", style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
         Spacer(Modifier.height(6.dp))
         Text(
-            "恢复只会重设新的${credentialType.noun}，不会直接进入密码库。完成后仍需使用新主密码重新解锁。",
+            "恢复只会重设${credentialType.noun}，不会直接进入密码库。完成后仍需用新凭据重新解锁。",
             style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant
         )
@@ -117,6 +117,7 @@ fun RecoverScreen(
                         onValueChange = { mnemonic = it.lowercase(Locale.ROOT) },
                         label = "助记词",
                         enabled = !working,
+                        keyboardType = KeyboardType.Password,
                         singleLine = false
                     )
                 } else {
@@ -129,33 +130,34 @@ fun RecoverScreen(
             }
         }
 
-        Spacer(Modifier.height(16.dp))
-
-        SectionCard {
-            Column {
-                Text("新${credentialType.noun}", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
-                Spacer(Modifier.height(12.dp))
-                PasswordVisualField(
-                    value = newPassword,
-                    onValueChange = { newPassword = credentialType.sanitize(it) },
-                    label = "新${credentialType.displayName}",
-                    revealed = false,
-                    enabled = !working,
-                    keyboardType = keyboardType
-                )
-                if (credentialType == CredentialType.PASSWORD) {
-                    Spacer(Modifier.height(10.dp))
-                    StrengthMeter(score = strength.score, level = strength.level)
+        if (mnemonicEnabled) {
+            Spacer(Modifier.height(16.dp))
+            SectionCard {
+                Column {
+                    Text("新${credentialType.noun}", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                    Spacer(Modifier.height(12.dp))
+                    PasswordVisualField(
+                        value = newPassword,
+                        onValueChange = { newPassword = credentialType.sanitize(it) },
+                        label = "新${credentialType.displayName}",
+                        revealed = false,
+                        enabled = !working,
+                        keyboardType = keyboardType
+                    )
+                    if (credentialType == CredentialType.PASSWORD) {
+                        Spacer(Modifier.height(10.dp))
+                        StrengthMeter(score = strength.score, level = strength.level)
+                    }
+                    Spacer(Modifier.height(12.dp))
+                    PasswordVisualField(
+                        value = confirm,
+                        onValueChange = { confirm = credentialType.sanitize(it) },
+                        label = "确认${credentialType.noun}",
+                        revealed = false,
+                        enabled = !working,
+                        keyboardType = keyboardType
+                    )
                 }
-                Spacer(Modifier.height(12.dp))
-                PasswordVisualField(
-                    value = confirm,
-                    onValueChange = { confirm = credentialType.sanitize(it) },
-                    label = "确认${credentialType.noun}",
-                    revealed = false,
-                    enabled = !working,
-                    keyboardType = keyboardType
-                )
             }
         }
 
@@ -165,8 +167,8 @@ fun RecoverScreen(
         }
 
         Spacer(Modifier.height(24.dp))
-        PrimaryButton(
-            text = if (working) "正在验证…" else "重设主密码",
+        if (mnemonicEnabled) PrimaryButton(
+            text = if (working) "正在验证…" else "重设${credentialType.noun}",
             enabled = canSubmit && !working,
             onClick = {
                 error = when {

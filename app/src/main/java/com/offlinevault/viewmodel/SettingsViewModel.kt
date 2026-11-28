@@ -315,7 +315,8 @@ class SettingsViewModel(
             } catch (e: CancellationException) {
                 throw e
             } catch (_: Exception) {
-                ExportPayload(errorMessage = "无法导出 CSV")
+                ExportPayload(errorMessage = if (slim) "无法无损导出浏览器 CSV，请选择完整 CSV 或加密 JSON"
+                else "无法导出 CSV，请检查记录完整性和大小限制")
             }
             publishForSession(generation, { onResult(result) }) {
                 onResult(ExportPayload(errorMessage = "密码库已锁定，请重新解锁后导出"))
@@ -334,7 +335,9 @@ class SettingsViewModel(
             val generation = SessionManager.sessionGeneration
             val completed = AtomicBoolean(false)
             val result = try {
-                withContext(Dispatchers.Default) { backupManager.importJsonBackup(content, password, strategy).also { completed.set(true) } }
+                withContext(Dispatchers.Default) {
+                    backupManager.importJsonBackup(content, password, strategy, generation).also { completed.set(true) }
+                }
             } catch (e: CancellationException) {
                 // The acknowledgement can be lost at the dispatcher boundary; never replay.
                 backupManager.requireImportResultReview(generation)
@@ -371,7 +374,9 @@ class SettingsViewModel(
             val generation = SessionManager.sessionGeneration
             val completed = AtomicBoolean(false)
             val result = try {
-                withContext(Dispatchers.Default) { backupManager.importChromeCsv(content, vaultId, strategy).also { completed.set(true) } }
+                withContext(Dispatchers.Default) {
+                    backupManager.importChromeCsv(content, vaultId, strategy, generation).also { completed.set(true) }
+                }
             } catch (e: CancellationException) {
                 // The acknowledgement can be lost at the dispatcher boundary; never replay.
                 backupManager.requireImportResultReview(generation)

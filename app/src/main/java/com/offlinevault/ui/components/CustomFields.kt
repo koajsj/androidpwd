@@ -106,7 +106,7 @@ fun CustomFieldDetails(fields: List<CustomField>, onMessage: (String) -> Unit) {
                                 ClipboardHelper.copySensitive(context, "安全字段", value, 10)
                             }
                         }.getOrDefault(false)
-                        onMessage(if (copied) "已复制，10 秒后清除" else "复制失败，请重新解锁或检查配置")
+                        onMessage(if (copied) "已复制，后台清除可能延迟" else "复制失败，请重新解锁或检查配置")
                     }, enabled = field.value.isNotEmpty()) { Text(if (config != null) "复制验证码" else "复制内容") }
                 }
             }

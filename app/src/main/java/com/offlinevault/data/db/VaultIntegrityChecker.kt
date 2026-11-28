@@ -2,6 +2,8 @@ package com.offlinevault.data.db
 
 import com.offlinevault.security.EncryptedField
 import com.offlinevault.security.SessionManager
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 
 /** Result of a non-destructive vault integrity sweep performed after unlock. */
 data class VaultIntegrityReport(
@@ -32,16 +34,25 @@ class VaultIntegrityChecker(private val database: AppDatabase) {
         if (!databaseHealthy) return VaultIntegrityReport(false, 0, 0, 0)
 
         return SessionManager.withActiveSession {
+            val context = currentCoroutineContext()
+            val generation = SessionManager.requireActiveSession()
+            fun checkActive() {
+                context.ensureActive()
+                SessionManager.requireActiveSession(generation)
+            }
+
             val vaults = database.vaultDao().getAllVaultsOnce()
             val credentials = database.passwordDao().getAllIncludingTrashedOnce()
             val legacyMetadata = vaults.count { EncryptedField.requiresMetadataMigration(it.name) } +
                 credentials.count(::hasLegacyMetadata)
             val invalidVaults = vaults.count { vault ->
+                checkActive()
                 runCatching {
                     EncryptedField.decrypt(vault.name, "vault:${vault.id}:name")
                 }.isFailure
             }
             val invalidCredentials = credentials.count { row ->
+                checkActive()
                 runCatching {
                     EncryptedField.decrypt(row.title, credentialContext(row.id, "title"))
                     EncryptedField.decrypt(row.username, credentialContext(row.id, "username"))
@@ -62,6 +73,7 @@ class VaultIntegrityChecker(private val database: AppDatabase) {
                 }.isFailure
             }
             val invalidHistory = database.passwordDao().allHistoryOnce().count { row ->
+                checkActive()
                 runCatching {
                     EncryptedField.decryptHistorySecret(
                         row.encryptedPassword,

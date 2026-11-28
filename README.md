@@ -26,14 +26,14 @@
 - 🛡 后台**自动锁定**、可配置的 **FLAG_SECURE 防截屏**、**剪贴板自动清空**，以及多次解锁失败后的指数退避暴力破解延迟
 - 🎨 统一的 Material 3 界面：浅色 / 系统深色主题、清晰的信息分组与克制动效；敏感密码默认隐藏
 
-清单中**没有 `android.permission.INTERNET`**。本应用在物理上无法发起任何网络请求。
+清单中**没有 `android.permission.INTERNET`**，应用进程不具备直接联网权限。导出文件或使用系统自动填充后，数据会交给用户选择的文件提供方或目标应用；请确认接收方可信。
 
 ---
 
 ## 构建与运行
 
 ### 方式 A —— Android Studio（推荐）
-1. 打开 Android Studio（Hedgehog / Iguana 或更新版本，JDK 17）。
+1. 使用支持 Android Gradle Plugin 9.3 的 [Android Studio](https://developer.android.com/studio/releases)，Gradle JDK 选用 17。
 2. **File → Open**，选择当前仓库根目录（默认文件夹名为 `vault`）。
 3. 等待 Gradle 同步。
 4. 在设备或模拟器（minSdk 26 / Android 8.0+）上运行 `app` 配置。
@@ -62,12 +62,11 @@ APK 会生成在 `app/build/outputs/apk/debug/app-debug.apk`。
 
 应用没有在线更新检查或下载功能。需要更新时，请自行使用系统浏览器打开仓库的 GitHub Releases 页面，下载并安装新版；应用本身始终离线。
 
-发布新版时：
+在 GitHub 上发布签名版：
 
-1. 在 `app/build.gradle.kts` 中递增 `versionCode`，并更新 `versionName`。
-2. 使用与上一版完全相同的发布密钥生成已签名 APK。
-3. 创建 GitHub Release，将已签名 APK 和对应的 SHA-256 校验值作为附件上传。
-4. 用户从更新页面下载 APK 后，由 Android 系统确认并覆盖安装。
+1. 首次配置仓库的 `android-release` 环境。添加四项 Secrets：`ANDROID_KEYSTORE_BASE64`（现有发布 keystore 的 Base64）、`ANDROID_KEYSTORE_PASSWORD`、`ANDROID_KEY_ALIAS`、`ANDROID_KEY_PASSWORD`。把可信的签名证书 SHA-256 指纹填入环境 Variable `ANDROID_CERT_SHA256`；如果已有发布包，应以旧包的证书为准。不要把密钥、密码或 keystore 的 Base64 提交到 Git。
+2. 发布后续版本时，在 `app/build.gradle.kts` 中递增 `versionCode`，并更新 `versionName`，提交到 `main`。在 **Actions → Publish signed APK** 选择 `main` 运行。
+3. GitHub 先执行测试、Lint 和 Release 构建，再在独立任务中签名并核对证书。成功后发布对应的 `v<versionName>`，附带签名 APK 和 SHA-256 校验文件。同名标签不会被覆盖；发布中断时，先核对该标签和草稿状态，再决定如何继续。
 
 Android 只允许签名证书相同且 `versionCode` 更高的 APK 覆盖安装。发布密钥和密码不得提交到仓库；首次正式发布后必须妥善离线备份该密钥。调试版 APK 使用调试证书，不能被正式发布证书签名的 APK 直接覆盖，迁移前应先导出加密备份。
 
@@ -77,7 +76,7 @@ Android 只允许签名证书相同且 `versionCode` 更高的 APK 覆盖安装�
 
 新导出采用加密 JSON v2，可读取历史 v1；不再公开明文内容的 SHA-256 校验值，以免形成低成本猜测验证器，完整性由 AES-GCM 认证。导出执行加解密往返核对，并限制在当前 10 MB 导入上限内。文件写入成功不代表设备已实测恢复。
 
-完整 CSV 包含安全字段及 TOTP 密钥，务必作为敏感明文处理。浏览器 CSV 无法保留这些字段，含扩展字段时会拒绝这种有损导出。升级前请自行保存加密备份；旧应用不保证理解新版字段/备份，不能直接降级打开 v6 数据库。
+完整 CSV 包含安全字段及 TOTP 密钥，务必作为敏感明文处理。新版完整 CSV 带格式标记，Offline Vault 导入时可无损恢复公式防护转义及带分隔符的标签；旧版和第三方 CSV 仍按原格式导入，不自动猜测或去除单引号。浏览器 CSV 无法保留安全字段，且当公式防护会改动字段内容时会拒绝导出。升级前请自行保存加密 JSON 备份；旧应用不保证理解新版文件，不能直接降级打开 v6 数据库。
 
 只要用**同一签名密钥**覆盖安装，旧版本的密码库会完整保留，不会丢失或要求重新设置：
 
@@ -163,11 +162,11 @@ ViewModel 从不直接访问 DAO —— 一律通过 Repository，所有加解�
 
 针对"流氓 App 扫描 / 上传账号、覆盖钓鱼、截屏窃取"等入侵场景的防护：
 
-- **物理断网**：清单中用 `tools:node="remove"` **强制移除** `INTERNET` / `ACCESS_NETWORK_STATE` / `ACCESS_WIFI_STATE`——即使某个第三方依赖偷偷声明联网权限，合并后也会被删除。没有 INTERNET 权限，系统层面就**无法上传任何数据**。
+- **离线运行**：清单中用 `tools:node="remove"` 移除 `INTERNET` / `ACCESS_NETWORK_STATE` / `ACCESS_WIFI_STATE`。应用不会主动上传数据；导出备份时若选择了云盘提供方，文件仍可能由该提供方同步。敏感数据请选择本地存储并优先使用加密备份。
 - **沙箱隔离**：加密数据库与密钥材料存于应用私有目录，其他 App 在未 root 的设备上**无法读取**；`allowBackup=false` + 数据抽取规则全量排除，阻断 `adb backup` 与云备份外泄。
-- **排除自动填充捕获**：整个 App 设为 `IMPORTANT_FOR_AUTOFILL_NO_EXCLUDE_DESCENDANTS`，任何第三方自动填充服务 / 输入法都**无法捕获**你在本 App 内输入的主密码或保存的凭据。
+- **排除自动填充捕获**：界面设为 `IMPORTANT_FOR_AUTOFILL_NO_EXCLUDE_DESCENDANTS`，不向 Android 自动填充框架提供本应用输入框。这不会阻止恶意输入法读取键入内容。
 - **防截屏 / 防录屏**：`FLAG_SECURE`（默认开启）阻止截图、录屏、投屏以及最近任务缩略图泄露；展示助记词的页面强制开启、不可关闭。
-- **剪贴板保护**：复制的密码标记为敏感（Android 13+ 不进剪贴板预览），并在超时后自动清除。
+- **剪贴板保护**：复制的密码标记为敏感（Android 13+ 隐藏系统预览中的内容）。Android 10+ 限制失去焦点的应用读取剪贴板；若无法按时确认并清除原内容，应用在恢复窗口焦点后重试。
 - **内存最小化**：明文 DEK 仅在解锁期间驻留内存，后台超时即清除；自动填充在锁定时不提供任何凭据。
 
 > 仍有 Android 框架层面无法根除的风险需用户自行警惕：用户**主动授予**无障碍权限的恶意服务可能读取屏幕文本，恶意输入法可记录键入。建议不要给来路不明的 App 授予无障碍 / 默认输入法权限。

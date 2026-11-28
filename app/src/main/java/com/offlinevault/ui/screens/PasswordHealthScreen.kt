@@ -3,6 +3,7 @@ package com.offlinevault.ui.screens
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -12,6 +13,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListScope
@@ -35,12 +37,14 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
 import com.offlinevault.utils.Formatters
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -63,7 +67,8 @@ fun PasswordHealthScreen(
     var filter by rememberSaveable { mutableStateOf("全部") }
     var showAgeReminder by rememberSaveable { mutableStateOf(false) }
     val initialRiskIds by viewModel.initialRiskIds.collectAsStateWithLifecycle()
-    val currentRiskIds = state.report.security.weakCredentialIds + state.report.security.reusedCredentialIds
+    val security = state.report.security
+    val currentRiskIds = remember(security) { security.weakCredentialIds + security.reusedCredentialIds }
 
     Scaffold(
         containerColor = Color.Transparent,
@@ -196,9 +201,13 @@ fun PasswordHealthScreen(
                         onEditItem = onEditItem
                     )
                     item {
-                        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                        Row(
+                            Modifier.fillMaxWidth().heightIn(min = 48.dp)
+                                .toggleable(showAgeReminder, role = Role.Switch) { showAgeReminder = it },
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
                             Text("显示久未更新提醒（不扣分）", modifier = Modifier.weight(1f))
-                            Switch(checked = showAgeReminder, onCheckedChange = { showAgeReminder = it })
+                            Switch(checked = showAgeReminder, onCheckedChange = null)
                         }
                     }
                     if (showAgeReminder) issueSection(

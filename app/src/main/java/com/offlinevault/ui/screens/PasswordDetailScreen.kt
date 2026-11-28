@@ -175,7 +175,6 @@ fun PasswordDetailScreen(
                                 val copied = ClipboardHelper.copySensitive(context, "用户名", current.username, clipboardSeconds)
                                 toast(
                                     if (!copied) "复制失败，请重试"
-                                    else if (clipboardSeconds > 0) "用户名已复制，将在 ${clipboardSeconds} 秒后清除"
                                     else "用户名已复制"
                                 )
                             }
@@ -213,8 +212,7 @@ fun PasswordDetailScreen(
                             val copied = ClipboardHelper.copySensitive(context, "密码", current.password, clipboardSeconds)
                             toast(
                                 if (!copied) "复制失败，请重试"
-                                else if (clipboardSeconds > 0) "密码已复制，将在 ${clipboardSeconds} 秒后清除"
-                                else "密码已复制"
+                                else "密码已复制，后台清除可能延迟"
                             )
                         }, enabled = hasPassword) {
                             Icon(ImageVector.vectorResource(R.drawable.ic_content_copy), contentDescription = "复制密码", tint = MaterialTheme.colorScheme.primary)
@@ -337,8 +335,7 @@ fun PasswordDetailScreen(
                                         val copied = ClipboardHelper.copySensitive(context, "历史密码", entry.password, clipboardSeconds)
                                         toast(
                                             if (!copied) "复制失败，请重试"
-                                            else if (clipboardSeconds > 0) "已复制，将在 ${clipboardSeconds} 秒后清除"
-                                            else "已复制"
+                                            else "已复制，后台清除可能延迟"
                                         )
                                     }
                                     .padding(vertical = 10.dp),

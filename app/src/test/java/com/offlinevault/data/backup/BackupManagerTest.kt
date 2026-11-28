@@ -45,6 +45,19 @@ class BackupManagerTest {
         assertEquals(2, passwordDao.getAllOnce().size)
         manager.acknowledgeImportResult(second)
     }
+
+    @Test fun staleImportRequestCannotWriteAfterRelockAndUnlock() = runBlocking {
+        val oldGeneration = SessionManager.requireActiveSession()
+        SessionManager.lock()
+        SessionManager.unlock(CryptoManager.newDataEncryptionKey())
+        assertThrows(com.offlinevault.security.VaultLockedException::class.java) {
+            runBlocking {
+                manager.importChromeCsv("password\nsynthetic-secret", "", generation = oldGeneration)
+            }
+        }
+        assertTrue(vaultRepository.allOnce().isEmpty())
+        assertTrue(passwordDao.getAllOnce().isEmpty())
+    }
     @Test fun unacknowledgedImportCannotBeReplayedAcrossEntryPointsOrClearedByAnOldSession() = runBlocking {
         val generation = SessionManager.requireActiveSession()
         manager.requireImportResultReview(generation)
@@ -109,6 +122,35 @@ class BackupManagerTest {
         passwordRepository.importDecrypted(vault.id, List(64) { row })
         assertThrows(IllegalArgumentException::class.java) { runBlocking { manager.buildEncryptedJsonBackup("SyntheticBackupPassword") } }
         Unit
+    }
+
+    @Test fun fullCsvRestoresExactCredentialsNotesAndPunctuatedTags() = runBlocking {
+        val vault = vaultRepository.create("Synthetic", "lock")
+        val tags = listOf("work,important", "A|B")
+        val password = "+synthetic\r\nsecret"
+        val note = "  synthetic\rnote  "
+        passwordRepository.save(null, vault.id, "Synthetic", "'literal", password, "", tags, note)
+        val csv = manager.buildCsvForVault(vault.id)
+        assertTrue(CsvUtils.parse(csv)[1][3].startsWith("'+"))
+        assertEquals(1, importCsvAndAcknowledge(csv, "", ImportConflictStrategy.KEEP_BOTH).imported)
+        val restored = passwordRepository.allDecryptedSkippingCorrupt().single { it.vaultId != vault.id }
+        assertEquals("'literal", restored.username)
+        assertEquals(password, restored.password)
+        assertEquals(note, restored.note)
+        assertEquals(tags, restored.tags)
+        assertThrows(IllegalArgumentException::class.java) {
+            runBlocking { manager.buildCsvForVault(vault.id, slim = true) }
+        }
+        Unit
+    }
+
+    @Test fun unversionedCsvDoesNotUnescapeThirdPartyPasswords() = runBlocking {
+        val vault = vaultRepository.create("Synthetic", "lock")
+        val csv = "name,url,username,password,tags\nSynthetic,https://example.test,user,'+literal,A|B"
+        assertEquals(1, importCsvAndAcknowledge(csv, vault.id).imported)
+        val restored = passwordRepository.decryptedForVault(vault.id).single()
+        assertEquals("'+literal", restored.password)
+        assertEquals(listOf("A", "B"), restored.tags)
     }
 
     @Test fun exportsRejectFieldsThatCannotBeRestoredInsteadOfSilentlyLosingRecords() = runBlocking {
@@ -429,7 +471,7 @@ class BackupManagerTest {
             { passwordRepository.allDecryptedSkippingCorrupt() },
             { passwordRepository.healthCandidatesSkippingCorrupt() },
             { passwordRepository.decryptedForVault(vault.id) },
-            { passwordRepository.decryptedMatching { true } },
+            { passwordRepository.autofillAccounts { true } },
             { vaultRepository.getById(vault.id) },
             { vaultRepository.allOnce() },
             { manager.buildEncryptedJsonBackup("backup-pass") }

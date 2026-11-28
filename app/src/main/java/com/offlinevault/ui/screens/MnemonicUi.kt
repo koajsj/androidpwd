@@ -100,7 +100,9 @@ fun MnemonicConfirmationContent(
                     VaultTextField(
                         value = inputs[localIndex],
                         onValueChange = { inputs[localIndex] = it.trim().lowercase(Locale.ROOT) },
-                        label = "第 ${wordIndex + 1} 个单词"
+                        label = "第 ${wordIndex + 1} 个单词",
+                        enabled = enabled,
+                        keyboardType = KeyboardType.Password
                     )
                     if (localIndex != verifyIndexes.lastIndex) Spacer(Modifier.height(10.dp))
                 }
@@ -130,7 +132,7 @@ fun MnemonicConfirmationContent(
             modifier = Modifier.fillMaxWidth()
         )
         Spacer(Modifier.height(8.dp))
-        TextButton(onClick = onBack, modifier = Modifier.fillMaxWidth()) { Text("返回上一步") }
+        TextButton(onClick = onBack, enabled = enabled, modifier = Modifier.fillMaxWidth()) { Text("返回上一步") }
     }
 }
 
@@ -148,7 +150,7 @@ fun MasterPasswordDialog(
         onDismissRequest = onDismiss,
         title = { Text(title) },
         text = {
-            Column {
+            Column(Modifier.verticalScroll(rememberScrollState())) {
                 Text(message, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 Spacer(Modifier.height(12.dp))
                 PasswordVisualField(

@@ -1,6 +1,7 @@
 package com.offlinevault
 
 import android.os.Bundle
+import android.os.SystemClock
 import android.content.res.Configuration
 import android.view.View
 import androidx.activity.compose.setContent
@@ -26,6 +27,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.fragment.app.FragmentActivity
 import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
@@ -176,7 +178,7 @@ class MainActivity : FragmentActivity() {
         }
         // Record every transition, including system UI. A picker must not bypass the configured
         // timeout simply because it temporarily fronted the activity.
-        backgroundedAt = System.currentTimeMillis()
+        backgroundedAt = SystemClock.elapsedRealtime()
         // Only the locked-screen biometric prompt may defer the timer while its CryptoObject is
         // in flight. File pickers/settings must still clear the in-memory DEK when the configured
         // timeout expires, even if the user has not returned to this activity yet.
@@ -188,9 +190,6 @@ class MainActivity : FragmentActivity() {
         super.onStart()
         autoLockJob?.cancel()
         autoLockJob = null
-        // Android may block clipboard reads while the app is backgrounded. Retry any expired
-        // app-owned sensitive clip now that the activity is visible again.
-        ClipboardHelper.restorePendingSensitiveClear(applicationContext)
         if (LockGuard.suppressNextBackground) {
             val deferForBiometricPrompt = LockGuard.suppressAutoLockOnReturn
             LockGuard.suppressNextBackground = false
@@ -209,8 +208,17 @@ class MainActivity : FragmentActivity() {
             // the vault the immediate-lock setting must take effect before its result callback.
             SessionManager.lock()
         } else {
-            val elapsed = System.currentTimeMillis() - backgroundedAt
+            val elapsed = SystemClock.elapsedRealtime() - backgroundedAt
             if (elapsed >= seconds * 1000L) SessionManager.lock()
+        }
+    }
+
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        // Android 10+ requires window focus, which onStart does not guarantee.
+        if (hasFocus) {
+            if (SessionManager.isUnlocked) ClipboardHelper.restorePendingSensitiveClear(applicationContext)
+            else ClipboardHelper.clearPendingSensitive(applicationContext)
         }
     }
 
@@ -252,7 +260,10 @@ private fun AppRoot() {
         }
     }
 
-    val biometricAvailable = remember { BiometricHelper.canAuthenticate(activity) }
+    var biometricAvailable by remember(activity) { mutableStateOf(BiometricHelper.canAuthenticate(activity)) }
+    LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
+        biometricAvailable = BiometricHelper.canAuthenticate(activity)
+    }
 
     var showRecover by remember { mutableStateOf(false) }
     var pendingEnableBiometric by remember { mutableStateOf(false) }
@@ -350,6 +361,7 @@ private fun AppRoot() {
                     UnlockScreen(
                         state = unlockState,
                         biometricEnabled = biometricEnabled,
+                        biometricAvailable = biometricAvailable,
                         riskScore = riskScore,
                         credentialType = credentialType,
                         onUnlock = { authVm.unlockWithPassword(it) },

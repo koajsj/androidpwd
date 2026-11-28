@@ -3,7 +3,10 @@ package com.offlinevault.autofill
 import android.app.PendingIntent
 import android.app.assist.AssistStructure
 import android.content.Intent
+import android.os.Build
+import android.os.Bundle
 import android.os.CancellationSignal
+import android.service.autofill.Dataset
 import android.service.autofill.AutofillService
 import android.service.autofill.FillCallback
 import android.service.autofill.FillRequest
@@ -15,6 +18,7 @@ import android.text.InputType
 import android.view.View
 import android.view.autofill.AutofillId
 import android.widget.RemoteViews
+import android.widget.Toast
 import com.offlinevault.MainActivity
 import com.offlinevault.OfflineVaultApp
 import com.offlinevault.R
@@ -48,6 +52,10 @@ class VaultAutofillService : AutofillService() {
         // malformed or hostile hierarchy from exhausting the service stack or main memory.
         const val MAX_STRUCTURE_NODES = 2_000
         const val MAX_STRUCTURE_DEPTH = 64
+        const val SAVE_TARGET = "save_target"
+        const val SAVE_REQUESTER = "save_requester"
+        const val SAVE_PASSWORD_ID = "save_password_id"
+        const val SAVE_USERNAME_ID = "save_username_id"
     }
 
     private data class ParsedFields(
@@ -106,7 +114,7 @@ class VaultAutofillService : AutofillService() {
         // SaveInfo so the user can save credentials they type now (persisted after the next unlock).
         if (!SessionManager.isUnlocked) {
             val response = runCatching {
-                saveInfo?.let { FillResponse.Builder().setSaveInfo(it).build() }
+                saveInfo?.let { FillResponse.Builder().attachSaveInfo(it, parsed).build() }
             }.getOrNull()
             callback.safeSuccess(response)
             return
@@ -118,12 +126,13 @@ class VaultAutofillService : AutofillService() {
 
                 val builder = FillResponse.Builder()
                 var hasContent = false
-                buildManualSearchPresentation(parsed)?.let { (intentSender, presentation) ->
-                    builder.setAuthentication(parsed.fillableIds().toTypedArray(), intentSender, presentation)
+                if (SessionManager.isUnlocked) {
+                    val generation = SessionManager.requireActiveSession()
+                    builder.addDataset(buildManualSearchDataset(parsed, generation))
                     hasContent = true
                 }
                 if (saveInfo != null) {
-                    builder.setSaveInfo(saveInfo)
+                    builder.attachSaveInfo(saveInfo, parsed)
                     hasContent = true
                 }
                 callback.safeSuccess(if (hasContent) builder.build() else null)
@@ -137,6 +146,15 @@ class VaultAutofillService : AutofillService() {
         }
     }
 
+    /** A later SaveRequest may contain a changed hierarchy; retain the approved form identity. */
+    private fun FillResponse.Builder.attachSaveInfo(info: SaveInfo, parsed: ParsedFields): FillResponse.Builder =
+        setSaveInfo(info).setClientState(Bundle().apply {
+            putString(SAVE_TARGET, parsed.identifier)
+            putString(SAVE_REQUESTER, parsed.packageName)
+            putParcelable(SAVE_PASSWORD_ID, parsed.passwordId)
+            putParcelable(SAVE_USERNAME_ID, parsed.usernameId)
+        })
+
     /** A save offer needs at least a password field; the username is included when present. */
     private fun buildSaveInfo(parsed: ParsedFields): SaveInfo? {
         val passwordId = parsed.passwordId ?: return null
@@ -149,6 +167,8 @@ class VaultAutofillService : AutofillService() {
         return SaveInfo.Builder(type, arrayOf(passwordId)).apply {
             if (optionalIds.isNotEmpty()) setOptionalIds(optionalIds.toTypedArray())
             setFlags(SaveInfo.FLAG_SAVE_ON_ALL_VIEWS_INVISIBLE)
+            val target = OriginMatcher.targetLabel(parsed.webDomain, parsed.packageName)
+            setDescription("准备把来自 $target 的账号保存到离线密码库。请先确认来源可信。")
         }.build()
     }
 
@@ -161,7 +181,9 @@ class VaultAutofillService : AutofillService() {
         var visitedNodes = 0
 
         fun traverse(node: AssistStructure.ViewNode, depth: Int) {
-            if (visitedNodes >= MAX_STRUCTURE_NODES || depth > MAX_STRUCTURE_DEPTH) return
+            require(visitedNodes < MAX_STRUCTURE_NODES && depth <= MAX_STRUCTURE_DEPTH) {
+                "Autofill structure exceeds traversal bounds"
+            }
             visitedNodes++
             node.webDomain?.takeIf { it.isNotEmpty() }?.let(webDomains::add)
             val autofillId = node.autofillId
@@ -193,14 +215,13 @@ class VaultAutofillService : AutofillService() {
         }
 
         for (i in 0 until structure.windowNodeCount) {
-            if (visitedNodes >= MAX_STRUCTURE_NODES) break
             traverse(structure.getWindowNodeAt(i).rootViewNode, depth = 0)
         }
 
         // Prefer a new-password field on registration/change forms, and never select a
         // confirmation field. A plain login password keeps the natural first-field fallback.
         val primaryPassword = passwordCandidates.filter { it.score > -100 }.maxWithOrNull(
-            compareBy<FieldCandidate> { it.score }.thenByDescending { -it.order }
+            compareBy<FieldCandidate> { it.score }.thenBy { -it.order }
         )
         val firstPasswordOrder = primaryPassword?.order ?: Int.MAX_VALUE
         val primaryUsername = usernameCandidates
@@ -208,7 +229,6 @@ class VaultAutofillService : AutofillService() {
             .maxWithOrNull(compareBy<FieldCandidate> { it.score }.thenBy { it.order })
             ?: usernameCandidates.maxWithOrNull(compareBy<FieldCandidate> { it.score }.thenBy { -it.order })
         val usernameValue = primaryUsername?.value?.takeIf { it.isNotBlank() }
-            ?: usernameCandidates.firstNotNullOfOrNull { it.value?.takeIf(String::isNotBlank) }
         // Save the value belonging to the field declared in SaveInfo. Confirmation-password
         // fields are optional and must never replace the actual password.
         val passwordValue = primaryPassword?.value
@@ -235,13 +255,13 @@ class VaultAutofillService : AutofillService() {
     override fun onSaveRequest(request: SaveRequest, callback: SaveCallback) {
         val structure = request.fillContexts.lastOrNull()?.structure
         if (structure == null) {
-            callback.safeSuccess()
+            callback.safeFailure("未收到有效的自动填充表单")
             return
         }
         val parsed = try {
             parseStructure(structure)
         } catch (_: Exception) {
-            callback.safeSuccess()
+            callback.safeFailure("无法识别待保存的自动填充表单")
             return
         }
         val identifier = parsed.identifier
@@ -250,7 +270,16 @@ class VaultAutofillService : AutofillService() {
             parsed.packageName == applicationContext.packageName ||
             identifier == null || password.isNullOrEmpty()
         ) {
-            callback.safeSuccess()
+            callback.safeFailure("无法确认待保存项的目标或密码字段")
+            return
+        }
+        val state = request.clientState
+        if (state == null || state.getString(SAVE_TARGET) != identifier ||
+            state.getString(SAVE_REQUESTER) != parsed.packageName ||
+            state.autofillId(SAVE_PASSWORD_ID) != parsed.passwordId ||
+            state.autofillId(SAVE_USERNAME_ID) != parsed.usernameId
+        ) {
+            callback.safeFailure("自动填充表单已变化，请重新触发保存")
             return
         }
         val capture = PendingAutofillSave.Capture(
@@ -295,16 +324,33 @@ class VaultAutofillService : AutofillService() {
             // Locked: stash the capture and bring the app forward so the user can unlock; the save
             // completes right after unlock. Stashing first means the capture survives even if the
             // activity start is suppressed by the OS background-launch limits.
-            val launched = runCatching {
-                startActivity(
-                    Intent(this, MainActivity::class.java)
-                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                )
-            }.isSuccess
-            if (launched) callback.safeSuccess()
-            else callback.safeFailure("请手动打开应用并解锁以完成保存")
+            val continuation = Intent(this, MainActivity::class.java)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+            Toast.makeText(this, "账号暂未保存，请在 5 分钟内解锁密码库", Toast.LENGTH_LONG).show()
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                // Android can launch the authentication continuation in the requesting app's
+                // context. A direct service launch can be silently blocked by Android 10+.
+                val sent = runCatching {
+                    val pending = PendingIntent.getActivity(
+                        this, nextAuthenticationRequestCode.getAndIncrement(), continuation,
+                        PendingIntent.FLAG_ONE_SHOT or PendingIntent.FLAG_IMMUTABLE
+                    )
+                    callback.onSuccess(pending.intentSender)
+                }.isSuccess
+                if (!sent) callback.safeFailure("请手动打开应用并解锁以完成保存")
+            } else {
+                runCatching { startActivity(continuation) }
+                // The credential is queued, not written. On API 26–27 there is no continuation
+                // callback overload; report pending status without claiming a successful write.
+                callback.safeFailure("账号暂未保存，请解锁密码库")
+            }
         }
     }
+
+    @Suppress("DEPRECATION")
+    private fun Bundle.autofillId(key: String): AutofillId? =
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) getParcelable(key, AutofillId::class.java)
+        else getParcelable(key)
 
     private fun FillCallback.safeSuccess(response: FillResponse?) {
         runCatching { onSuccess(response) }
@@ -327,8 +373,7 @@ class VaultAutofillService : AutofillService() {
 
     // ---- User-confirmed fill entry -----------------------------------------
 
-    private fun buildManualSearchPresentation(parsed: ParsedFields): Pair<android.content.IntentSender, RemoteViews>? {
-        if (parsed.fillableIds().isEmpty()) return null
+    private fun buildManualSearchDataset(parsed: ParsedFields, generation: Long): Dataset {
         val normalizedDomain = parsed.webDomain?.let(OriginMatcher::normalizeHost)
         val targetLabel = OriginMatcher.targetLabel(normalizedDomain, parsed.packageName)
         val intent = AutofillSearchActivity.buildIntent(
@@ -336,19 +381,24 @@ class VaultAutofillService : AutofillService() {
             parsed.usernameId,
             parsed.passwordId,
             normalizedDomain,
-            parsed.packageName
+            parsed.packageName,
+            generation
         )
         val pendingIntent = PendingIntent.getActivity(
             this,
             nextAuthenticationRequestCode.getAndIncrement(),
             intent,
-            PendingIntent.FLAG_ONE_SHOT or PendingIntent.FLAG_IMMUTABLE
+            // Only use extras bound to this explicit intent, not external fill-in data.
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_CANCEL_CURRENT
         )
         val presentation = RemoteViews(packageName, R.layout.autofill_item).apply {
             setTextViewText(R.id.autofill_title, "选择账号填充")
             setTextViewText(R.id.autofill_subtitle, "当前：$targetLabel")
         }
-        return pendingIntent.intentSender to presentation
+        // Authenticate one Dataset, not the entire FillResponse: the picker returns a Dataset.
+        return Dataset.Builder(presentation).setAuthentication(pendingIntent.intentSender).apply {
+            parsed.fillableIds().forEach { setValue(it, null) }
+        }.build()
     }
 
     // ---- Structure parsing -------------------------------------------------

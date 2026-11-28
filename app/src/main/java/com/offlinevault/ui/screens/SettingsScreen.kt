@@ -8,6 +8,8 @@ import android.view.autofill.AutofillManager
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.wrapContentWidth
@@ -23,6 +25,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -77,6 +80,8 @@ import com.offlinevault.utils.ImportFormatDetector
 import com.offlinevault.utils.toUserMessage
 import com.offlinevault.viewmodel.SettingsViewModel
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -147,9 +152,15 @@ fun SettingsScreen(
     ) { uri ->
         com.offlinevault.security.LockGuard.suppressNextBackground = false
         val json = pendingJsonBackup
+        val generation = SessionManager.sessionGeneration
         if (uri != null && json != null && SessionManager.isUnlocked) {
             scope.launch {
-                val ok = FileIo.writeText(context, uri, json)
+                val ok = try {
+                    FileIo.writeText(context, uri, json, generation)
+                } catch (_: com.offlinevault.security.VaultLockedException) {
+                    toast("密码库已锁定，请解锁后重新导出")
+                    return@launch
+                }
                 if (ok) viewModel.recordBackupWritten()
                 toast(if (ok) "加密备份已保存" else "无法写入文件")
             }
@@ -164,6 +175,7 @@ fun SettingsScreen(
     ) { uri ->
         com.offlinevault.security.LockGuard.suppressNextBackground = false
         val vaultId = pendingCsvVaultId
+        val generation = SessionManager.sessionGeneration
         if (uri != null && vaultId != null && SessionManager.isUnlocked) {
             viewModel.buildCsv(vaultId, pendingCsvSlim) { result ->
                 val csv = result.content
@@ -172,7 +184,12 @@ fun SettingsScreen(
                     return@buildCsv
                 }
                 scope.launch {
-                    val ok = FileIo.writeText(context, uri, csv)
+                    val ok = try {
+                        FileIo.writeText(context, uri, csv, generation)
+                    } catch (_: com.offlinevault.security.VaultLockedException) {
+                        toast("密码库已锁定，请解锁后重新导出")
+                        return@launch
+                    }
                     toast(if (ok) "CSV 已导出（包含明文密码）" else "无法写入文件")
                 }
             }
@@ -194,16 +211,16 @@ fun SettingsScreen(
         }
     }
 
-    fun handleImportText(text: String, sourceName: String = "") {
-        if (text.isBlank()) {
+    fun showImportOptions(text: String, kind: ImportFormatDetector.Kind) {
+        if (kind == ImportFormatDetector.Kind.EMPTY) {
             toast("导入内容为空")
             return
         }
-        if (!FileIo.isTextWithinImportLimit(text)) {
+        if (kind == ImportFormatDetector.Kind.TOO_LARGE) {
             toast("导入内容超过 10 MB 限制")
             return
         }
-        if (ImportFormatDetector.looksLikeCsv(sourceName, text)) {
+        if (kind == ImportFormatDetector.Kind.CSV) {
             if (vaults.isEmpty()) {
                 previewCsvImport(text, "")
             } else {
@@ -213,6 +230,15 @@ fun SettingsScreen(
         } else {
             pendingImportJson = text
             importPasswordPrompt = true
+        }
+    }
+
+    suspend fun handleImportText(text: String, sourceName: String, generation: Long) {
+        val kind = withContext(Dispatchers.Default) { ImportFormatDetector.inspect(sourceName, text) }
+        try {
+            SessionManager.withActiveSessionNow(generation) { showImportOptions(text, kind) }
+        } catch (_: com.offlinevault.security.VaultLockedException) {
+            toast("密码库已锁定，请解锁后重新导入")
         }
     }
 
@@ -245,20 +271,25 @@ fun SettingsScreen(
     fun handlePickedUri(uri: Uri?) {
         com.offlinevault.security.LockGuard.suppressNextBackground = false
         if (uri == null) return
+        val generation = SessionManager.sessionGeneration
         // A system picker may have exceeded the configured auto-lock timeout. Refuse rather than
         // retaining the selected backup or operating with a cleared session key.
         if (!SessionManager.isUnlocked) {
             toast("密码库已锁定，请解锁后重新导入")
             return
         }
-        FilePickerCompat.persistReadPermission(context, uri)
         scope.launch {
-            val text = FileIo.readText(context, uri)
+            val text = try {
+                FileIo.readText(context, uri, generation)
+            } catch (_: com.offlinevault.security.VaultLockedException) {
+                toast("密码库已锁定，请解锁后重新导入")
+                return@launch
+            }
             if (text == null) {
                 toast("无法读取文件，或文件超过 10 MB")
                 return@launch
             }
-            handleImportText(text, uri.toString())
+            handleImportText(text, uri.toString(), generation)
         }
     }
 
@@ -274,7 +305,8 @@ fun SettingsScreen(
     val getContentLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.StartActivityForResult()
     ) { result ->
-        handlePickedUri(FilePickerCompat.extractUri(result.data))
+        if (result.resultCode == android.app.Activity.RESULT_OK) handlePickedUri(FilePickerCompat.extractUri(result.data))
+        else handlePickedUri(null)
     }
 
     fun launchImport() {
@@ -387,10 +419,10 @@ fun SettingsScreen(
             SectionHeader("安全")
             SectionCard {
                 Column {
-                    if (biometricAvailable) {
+                    if (biometricAvailable || biometricEnabled) {
                         ToggleSetting(
                             title = "指纹解锁",
-                            subtitle = "使用生物识别解锁",
+                            subtitle = if (biometricAvailable) "使用生物识别解锁" else "当前不可用，仍可关闭",
                             checked = biometricEnabled,
                             onChange = { enabled ->
                                 if (enabled) {
@@ -435,7 +467,7 @@ fun SettingsScreen(
                     SettingDivider()
                     ClickSetting(
                         "自动清除剪贴板",
-                        "${clipboardSeconds}秒"
+                        "${clipboardSeconds} 秒；后台清除可能延迟"
                     ) { showClipboard = true }
                     SettingDivider()
                     ClickSetting("修改${credentialType.noun}", credentialType.displayName) { showChangeMaster = true }
@@ -774,7 +806,7 @@ fun SettingsScreen(
                         Column {
                             Text("完整格式", style = MaterialTheme.typography.bodyLarge)
                             Text(
-                                "包含备注、标签等全部字段（name, url, username, password, note, tags）。",
+                                "保留备注、标签和安全字段，适合在 Offline Vault 中重新导入。",
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
@@ -786,7 +818,7 @@ fun SettingsScreen(
                         Column {
                             Text("浏览器精简格式", style = MaterialTheme.typography.bodyLarge)
                             Text(
-                                "仅 name, url, username, password 四列，便于导入 Chrome / Edge 等浏览器。",
+                                "仅含名称、网址、账号和密码。无法无损导出时，请使用完整格式或加密 JSON。",
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
@@ -858,7 +890,8 @@ fun SettingsScreen(
             onDismiss = { showPasteImport = false },
             onImport = { content ->
                 showPasteImport = false
-                handleImportText(content)
+                val generation = SessionManager.sessionGeneration
+                scope.launch { handleImportText(content, "", generation) }
             }
         )
     }
@@ -953,13 +986,16 @@ private fun ChoiceDialog(
         onDismissRequest = onDismiss,
         title = { Text(title) },
         text = {
-            Column {
+            Column(Modifier.verticalScroll(rememberScrollState()).selectableGroup()) {
                 options.forEach { (value, label) ->
                     Row(
-                        Modifier.fillMaxWidth().clickable { onSelect(value) }.padding(vertical = 6.dp),
+                        Modifier.fillMaxWidth().heightIn(min = 48.dp)
+                            .selectable(selected = selected == value, role = Role.RadioButton, onClick = { onSelect(value) })
+                            .padding(vertical = 8.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        RadioButton(selected = selected == value, onClick = { onSelect(value) })
+                        RadioButton(selected = selected == value, onClick = null)
+                        Spacer(Modifier.width(12.dp))
                         Text(label)
                     }
                 }
@@ -980,10 +1016,12 @@ private fun VaultPickDialog(
         onDismissRequest = onDismiss,
         title = { Text(title) },
         text = {
-            Column {
+            Column(Modifier.verticalScroll(rememberScrollState())) {
                 vaults.forEach { (id, name) ->
                     Row(
-                        Modifier.fillMaxWidth().clickable { onPick(id) }.padding(vertical = 12.dp)
+                        Modifier.fillMaxWidth().heightIn(min = 48.dp)
+                            .clickable(role = Role.Button) { onPick(id) }.padding(vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically
                     ) { Text(name, style = MaterialTheme.typography.bodyLarge) }
                 }
             }
@@ -1011,7 +1049,7 @@ private fun ChangeMasterDialog(
         onDismissRequest = onDismiss,
         title = { Text("修改${credentialType.noun}") },
         text = {
-            Column {
+            Column(Modifier.verticalScroll(rememberScrollState())) {
                 PasswordVisualField(value = old, onValueChange = { old = credentialType.sanitize(it) }, label = "当前${credentialType.noun}", revealed = false, keyboardType = keyboardType)
                 Spacer(Modifier.height(10.dp))
                 PasswordVisualField(value = new, onValueChange = { new = credentialType.sanitize(it) }, label = "新${credentialType.displayName}", revealed = false, keyboardType = keyboardType)
@@ -1055,7 +1093,7 @@ private fun BackupPasswordDialog(
         onDismissRequest = onDismiss,
         title = { Text(title) },
         text = {
-            Column {
+            Column(Modifier.verticalScroll(rememberScrollState())) {
                 Text(
                     "$message 至少需要 ${com.offlinevault.data.backup.BackupManager.MIN_BACKUP_PASSWORD_LENGTH} 个字符。",
                     style = MaterialTheme.typography.bodyMedium,

@@ -1,22 +1,14 @@
 package com.offlinevault.utils
 
-import android.content.Context
 import android.content.Intent
 import android.net.Uri
 
 object FilePickerCompat {
     /**
-     * MIME types offered to the picker. Backup files are detected by content afterwards, so we keep
-     * a wildcard in the list to guarantee a file stays selectable even when a storage provider
-     * reports an unexpected MIME (common on third-party ROMs).
+     * Backup files are detected by content. Avoid combining a wildcard with specific MIME
+     * types: some providers mislabel CSV or JSON and the wildcard already covers both.
      */
-    val importMimeTypes = arrayOf(
-        "application/json",
-        "text/csv",
-        "text/comma-separated-values",
-        "text/plain",
-        "*/*"
-    )
+    val importMimeTypes = arrayOf("*/*")
 
     /**
      * Fallback chooser for the rare device whose system DocumentsUI (ACTION_OPEN_DOCUMENT) is missing.
@@ -36,22 +28,10 @@ object FilePickerCompat {
             resultData?.clipData?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.uri
         }.getOrNull()
 
-    fun persistReadPermission(context: Context, uri: Uri) {
-        val flags = Intent.FLAG_GRANT_READ_URI_PERMISSION
-        try {
-            context.contentResolver.takePersistableUriPermission(uri, flags)
-        } catch (_: SecurityException) {
-        } catch (_: UnsupportedOperationException) {
-        } catch (_: IllegalArgumentException) {
-        } catch (_: RuntimeException) {
-        }
-    }
-
     private fun buildGetContentIntent(): Intent =
         Intent(Intent.ACTION_GET_CONTENT).apply {
             addCategory(Intent.CATEGORY_OPENABLE)
             type = "*/*"
-            putExtra(Intent.EXTRA_MIME_TYPES, importMimeTypes)
             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
         }
 }

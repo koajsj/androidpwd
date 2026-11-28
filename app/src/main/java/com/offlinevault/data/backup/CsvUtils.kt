@@ -2,6 +2,8 @@ package com.offlinevault.data.backup
 
 /** Minimal RFC-4180 style CSV reader/writer — enough for Chrome exports and our own CSV. */
 object CsvUtils {
+    internal val passwordHeaders = arrayOf("password", "pass", "login_password", "密码")
+
     private enum class ParseState {
         FIELD_START,
         UNQUOTED,
@@ -21,7 +23,8 @@ object CsvUtils {
         var field = StringBuilder()
         var row = mutableListOf<String>()
         var state = ParseState.FIELD_START
-        var i = 0
+        // Strip a UTF-8 BOM only at the start of the file, before parsing a quoted header.
+        var i = if (text.startsWith('\uFEFF')) 1 else 0
 
         fun finishField() {
             row.add(field.toString())
@@ -51,9 +54,8 @@ object CsvUtils {
                             state = ParseState.AFTER_QUOTE
                         }
                     } else {
-                        field.append(if (isNewline) '\n' else raw)
+                        field.append(raw)
                         require(field.length <= maxFieldChars) { "CSV field is too large" }
-                        if (raw == '\r' && i + 1 < text.length && text[i + 1] == '\n') i++
                     }
                 }
 
@@ -107,10 +109,11 @@ object CsvUtils {
     private val FORMULA_TRIGGERS = setOf('=', '+', '-', '@')
     private val FORMULA_PREFIX_WHITESPACE = setOf(' ', '\t', '\r', '\n')
 
-    fun escape(value: String): String {
+    fun escape(value: String, reversible: Boolean = false): String {
         // Neutralise CSV/formula injection: a cell that opens with a formula trigger gets a leading
         // apostrophe so Excel / Sheets render it as literal text instead of evaluating it.
-        val guarded = if (startsLikeFormula(value)) "'$value" else value
+        // Own CSV files double literal leading apostrophes to distinguish them from the guard.
+        val guarded = if (startsLikeFormula(value) || reversible && value.startsWith('\'')) "'$value" else value
         return if (guarded.contains(',') || guarded.contains('"') ||
             guarded.contains('\n') || guarded.contains('\r')
         ) {
@@ -118,10 +121,11 @@ object CsvUtils {
         } else guarded
     }
 
-    fun buildRow(fields: List<String>): String = fields.joinToString(",") { escape(it) }
+    fun buildRow(fields: List<String>, reversible: Boolean = false): String =
+        fields.joinToString(",") { escape(it, reversible) }
 
-    private fun startsLikeFormula(value: String): Boolean {
-        val firstSignificant = value.dropWhile { it in FORMULA_PREFIX_WHITESPACE }.firstOrNull()
-        return firstSignificant != null && firstSignificant in FORMULA_TRIGGERS
-    }
+    internal fun restoreOwnField(value: String): String = value.removePrefix("'")
+
+    internal fun startsLikeFormula(value: String): Boolean =
+        value.firstOrNull { it !in FORMULA_PREFIX_WHITESPACE } in FORMULA_TRIGGERS
 }

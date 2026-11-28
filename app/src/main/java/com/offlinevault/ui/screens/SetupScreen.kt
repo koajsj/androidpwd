@@ -4,7 +4,9 @@ import androidx.compose.ui.res.vectorResource
 import com.offlinevault.R
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -13,6 +15,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.systemBarsPadding
@@ -33,6 +36,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
@@ -155,7 +159,7 @@ fun SetupScreen(
             Column {
                 Text("解锁方式", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
                 Spacer(Modifier.height(12.dp))
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(Modifier.selectableGroup(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     CredentialType.setupOptions.forEach { type ->
                         SegmentOption(
                             label = when (type) {
@@ -219,15 +223,16 @@ fun SetupScreen(
             Spacer(Modifier.height(16.dp))
             SectionCard {
                 Row(
-                    Modifier.fillMaxWidth(),
+                    Modifier.fillMaxWidth().heightIn(min = 48.dp)
+                        .toggleable(enableBiometric, role = Role.Switch) { enableBiometric = it },
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
+                    Row(Modifier.weight(1f).padding(end = 12.dp), verticalAlignment = Alignment.CenterVertically) {
                         Icon(ImageVector.vectorResource(R.drawable.ic_fingerprint), contentDescription = null, tint = MaterialTheme.colorScheme.primary)
-                        Text("  启用指纹解锁（可选）", style = MaterialTheme.typography.bodyLarge)
+                        Text("启用指纹解锁（可选）", Modifier.padding(start = 8.dp), style = MaterialTheme.typography.bodyLarge)
                     }
-                    Switch(checked = enableBiometric, onCheckedChange = { enableBiometric = it })
+                    Switch(checked = enableBiometric, onCheckedChange = null)
                 }
             }
         }
@@ -262,7 +267,7 @@ fun SetupScreen(
 private fun SegmentOption(label: String, selected: Boolean, modifier: Modifier = Modifier, onClick: () -> Unit) {
     Box(
         modifier = modifier
-            .height(44.dp)
+            .heightIn(min = 48.dp)
             .clip(RoundedCornerShape(12.dp))
             .background(
                 if (selected) MaterialTheme.colorScheme.primary.copy(alpha = 0.22f)
@@ -273,7 +278,8 @@ private fun SegmentOption(label: String, selected: Boolean, modifier: Modifier =
                 if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline.copy(alpha = 0.3f),
                 RoundedCornerShape(12.dp)
             )
-            .clickable(onClick = onClick),
+            .selectable(selected = selected, role = Role.RadioButton, onClick = onClick)
+            .padding(horizontal = 4.dp, vertical = 8.dp),
         contentAlignment = Alignment.Center
     ) {
         Text(
