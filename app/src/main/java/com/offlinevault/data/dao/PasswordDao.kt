@@ -1,7 +1,6 @@
 package com.offlinevault.data.dao
 
 import androidx.room.Dao
-import androidx.room.Delete
 import androidx.room.Insert
 import androidx.room.OnConflictStrategy
 import androidx.room.Query
@@ -46,8 +45,8 @@ interface PasswordDao {
         update(item)
     }
 
-    @Delete
-    suspend fun delete(item: PasswordEntity)
+    @Query("DELETE FROM passwords WHERE id = :id AND deletedAt > 0")
+    suspend fun permanentlyDeleteTrashed(id: String): Int
 
     @Query("SELECT * FROM passwords WHERE id = :id")
     suspend fun getById(id: String): PasswordEntity?

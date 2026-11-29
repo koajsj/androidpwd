@@ -121,6 +121,17 @@ class SessionManagerTest {
     }
 
     @Test
+    fun databaseWritePinRejectsGenerationFromBeforeRelock() {
+        SessionManager.unlock(CryptoManager.newDataEncryptionKey())
+        val stale = SessionManager.requireActiveSession()
+        SessionManager.lock()
+        SessionManager.unlock(CryptoManager.newDataEncryptionKey())
+        assertThrows(VaultLockedException::class.java) {
+            runBlocking { SessionManager.withDatabaseWrite(stale) { error("Must not enter write") } }
+        }
+    }
+
+    @Test
     fun anAuthenticationStartedBeforeLockCannotReopenTheSession() {
         val generation = SessionManager.sessionGeneration
         SessionManager.lock()

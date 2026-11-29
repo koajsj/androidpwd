@@ -76,25 +76,25 @@ class BackupManager(
         val username: String,
         val password: String,
         val url: String,
-        val tags: List<String>,
-        val note: String,
-        val favorite: Boolean = false,
+        val tags: List<String>?,
+        val note: String?,
+        val favorite: Boolean? = null,
         val customFields: List<CustomField>? = null
     ) {
-        fun toDecrypted(id: String = "") = DecryptedPassword(
+        fun toDecrypted(existing: DecryptedPassword? = null, id: String = existing?.id.orEmpty()) = DecryptedPassword(
             id = id,
             vaultId = vaultId,
             title = title,
             username = username,
             password = password,
             url = url,
-            tags = tags,
-            note = note,
+            tags = tags ?: existing?.tags.orEmpty(),
+            note = note ?: existing?.note.orEmpty(),
             strengthScore = 0,
             createdAt = 0,
             updatedAt = 0,
-            favorite = favorite,
-            customFields = customFields.orEmpty()
+            favorite = favorite ?: existing?.favorite ?: false,
+            customFields = customFields ?: existing?.customFields.orEmpty()
         )
     }
 
@@ -503,6 +503,7 @@ class BackupManager(
             coroutineContext.ensureActive()
             try {
                 require(!ownCsv || row.getOrNull(versionIdx) == OWN_CSV_VERSION)
+                require(passIdx in row.indices) { "CSV 记录缺少密码字段" }
                 fun at(index: Int): String {
                     val value = row.getOrNull(index).orEmpty()
                     return if (ownCsv) CsvUtils.restoreOwnField(value) else value.trim()
@@ -510,12 +511,15 @@ class BackupManager(
                 val title = at(nameIdx).ifEmpty { at(urlIdx).ifEmpty { "已导入" } }
                 val username = at(userIdx)
                 // Spaces are significant in credentials, even if other CSV metadata is trimmed.
-                val password = if (ownCsv) at(passIdx) else row.getOrNull(passIdx).orEmpty()
+                val password = if (ownCsv) at(passIdx) else row[passIdx]
                 val url = at(urlIdx)
-                val note = at(noteIdx)
-                val tags = if (ownCsv) TagCodec.decode(at(tagsIdx)) else TagCodec.normalize(at(tagsIdx).split('|', ','))
+                // A missing column/cell means preserve on overwrite, not clear existing data.
+                val note = noteIdx.takeIf { it in row.indices }?.let(::at)
+                val tags = tagsIdx.takeIf { it in row.indices }?.let {
+                    if (ownCsv) TagCodec.decode(at(it)) else TagCodec.normalize(at(it).split('|', ','))
+                }
                 if (password.isEmpty() && username.isEmpty() ||
-                    !isValidCandidateFields(title, username, password, url, tags, note)
+                    !isValidCandidateFields(title, username, password, url, tags.orEmpty(), note.orEmpty())
                 ) {
                     invalidItems++
                     continue
@@ -528,7 +532,7 @@ class BackupManager(
                     url = url,
                     tags = tags,
                     note = note,
-                    customFields = if (fieldsIdx >= 0) CustomFieldCodec.decode(at(fieldsIdx)) else null
+                    customFields = fieldsIdx.takeIf { it in row.indices }?.let { CustomFieldCodec.decode(at(it)) }
                 )
             } catch (e: CancellationException) {
                 throw e
@@ -551,7 +555,7 @@ class BackupManager(
             val seen = existingByVault[vaultId] ?: mutableMapOf()
             for (candidate in vaultItems) {
                 coroutineContext.ensureActive()
-                if (findMatchingExisting(seen, candidate) != null) {
+                if (matchingExisting(seen, candidate).any()) {
                     duplicateItems++
                 } else {
                     indexCandidate(seen, candidate)
@@ -591,7 +595,7 @@ class BackupManager(
                     val toInsert = mutableListOf<DecryptedPassword>()
                     for (candidate in vaultCandidates) {
                         coroutineContext.ensureActive()
-                        if (findMatchingExisting(seen, candidate) != null) {
+                        if (matchingExisting(seen, candidate).any()) {
                             skipped++
                         } else {
                             toInsert += candidate.toDecrypted()
@@ -616,13 +620,20 @@ class BackupManager(
 
                     for (candidate in vaultCandidates) {
                         coroutineContext.ensureActive()
-                        val existing = findMatchingExisting(seen, candidate)
+                        val matches = matchingExisting(seen, candidate).iterator()
+                        val existing = if (matches.hasNext()) matches.next() else null
+                        // The match key is not unique (e.g. KEEP_BOTH). Never choose a row by
+                        // database iteration order when the import cannot disambiguate.
+                        if (matches.hasNext()) {
+                            skipped++
+                            continue
+                        }
                         if (existing != null) {
+                            val replacement = candidate.toDecrypted(existing)
                             if (existing.id.startsWith(PENDING_IMPORT_ID_PREFIX)) {
                                 // The later duplicate replaces the pending row; account for the
                                 // superseded input so result totals still match the preview.
                                 skipped++
-                                val replacement = candidate.toDecrypted(existing.id)
                                 pendingCreates[existing.id] = replacement
                                 removeIndexedExisting(seen, existing)
                                 indexExisting(seen, replacement)
@@ -634,18 +645,18 @@ class BackupManager(
                                     username = candidate.username,
                                     password = candidate.password,
                                     url = candidate.url,
-                                    tags = candidate.tags,
-                                    note = candidate.note,
+                                    tags = replacement.tags,
+                                    note = replacement.note,
                                     favorite = candidate.favorite,
                                     customFields = candidate.customFields
                                 )
                                 updated++
                                 removeIndexedExisting(seen, existing)
-                                indexExisting(seen, candidate.toDecrypted(existing.id))
+                                indexExisting(seen, replacement)
                             }
                         } else {
                             val pendingId = "$PENDING_IMPORT_ID_PREFIX:$vaultId:${tempCounter++}"
-                            val pending = candidate.toDecrypted(pendingId)
+                            val pending = candidate.toDecrypted(id = pendingId)
                             pendingCreates[pendingId] = pending
                             indexExisting(seen, pending)
                         }
@@ -846,12 +857,12 @@ class BackupManager(
         index.getOrPut(key) { mutableListOf() }.add(candidate.toDecrypted())
     }
 
-    private fun findMatchingExisting(
+    private fun matchingExisting(
         index: Map<String, List<DecryptedPassword>>,
         candidate: ImportCandidate
-    ): DecryptedPassword? {
-        val key = candidate.matchKey() ?: return null
-        return index[key]?.firstOrNull { isSameCredential(it, candidate) }
+    ): Sequence<DecryptedPassword> {
+        val key = candidate.matchKey() ?: return emptySequence()
+        return index[key].orEmpty().asSequence().filter { isSameCredential(it, candidate) }
     }
 
     private fun isSameCredential(existing: DecryptedPassword, candidate: ImportCandidate): Boolean {

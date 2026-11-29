@@ -41,7 +41,7 @@ fun ImportPreviewDialog(
         ImportConflictStrategy.SKIP ->
             "将新增 ${preview.newItems} 项，跳过 ${preview.duplicateItems} 项重复数据"
         ImportConflictStrategy.OVERWRITE ->
-            "将新增 ${preview.newItems} 项，覆盖 ${preview.duplicateItems} 项已有数据"
+            "预计新增 ${preview.newItems} 项；仅在唯一匹配时覆盖，匹配多条时跳过"
         ImportConflictStrategy.KEEP_BOTH ->
             "将导入 $validItems 项，并保留重复项"
     }

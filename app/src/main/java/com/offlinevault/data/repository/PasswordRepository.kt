@@ -77,6 +77,8 @@ data class PasswordHealthCandidate(
     )
 }
 
+internal class AmbiguousAutofillCredentialException : IllegalStateException("Ambiguous Autofill save destination")
+
 class PasswordRepository(private val passwordDao: PasswordDao, private val database: AppDatabase? = null) {
 
     companion object {
@@ -288,12 +290,10 @@ class PasswordRepository(private val passwordDao: PasswordDao, private val datab
         }
     }
 
-    /** Permanently erases a single trashed (or any) row by id. */
+    /** A stale trash confirmation must not erase a restored credential. */
     suspend fun permanentlyDelete(id: String) {
         write {
-            SessionManager.withActiveSession {
-                passwordDao.getById(id)?.let { passwordDao.delete(it) }
-            }
+            require(passwordDao.permanentlyDeleteTrashed(id) == 1) { "该记录已不在回收站，未删除" }
         }
     }
 
@@ -355,31 +355,49 @@ class PasswordRepository(private val passwordDao: PasswordDao, private val datab
         )
     }
 
-    /**
-     * Inserts (or updates) a credential captured by the autofill Save flow. If an entry for the
-     * same target (web origin / native app) and username already exists, its password is refreshed
-     * instead of creating a duplicate. [identifier] is a domain or an `androidapp://<package>` id.
-     */
-    suspend fun upsertFromAutofill(vaultId: String, identifier: String, username: String, password: String) {
+    /** The system save prompt does not select a vault. Never guess when another vault matches. */
+    internal suspend fun saveCapturedAutofill(
+        fallbackVaultId: String,
+        identifier: String,
+        username: String,
+        password: String
+    ) = writeAutofill(fallbackVaultId, identifier, username, password, rejectCrossVaultMatch = true)
+
+    /** Inserts or updates only inside the specified vault, and refuses an ambiguous match. */
+    suspend fun upsertFromAutofill(vaultId: String, identifier: String, username: String, password: String) =
+        writeAutofill(vaultId, identifier, username, password, rejectCrossVaultMatch = false)
+
+    private suspend fun writeAutofill(
+        vaultId: String,
+        identifier: String,
+        username: String,
+        password: String,
+        rejectCrossVaultMatch: Boolean
+    ) {
         write {
             SessionManager.withActiveSession {
                 val now = System.currentTimeMillis()
-                val existing = passwordDao.getPasswordsByVaultIdOnce(vaultId).firstOrNull { entity ->
-                    skipCorrupt {
-                        val url = EncryptedField.decrypt(entity.url, fieldContext(entity.id, "url"))
-                        val user = EncryptedField.decrypt(entity.username, fieldContext(entity.id, "username"))
-                        OriginMatcher.sameTarget(url, identifier) &&
-                            user == username.trim()
-                    } ?: false
-                }
+                val normalizedUsername = username.trim()
+                val operationContext = coroutineContext
+                if (rejectCrossVaultMatch && passwordDao.getAllOnce().any { entity ->
+                        operationContext.ensureActive()
+                        entity.vaultId != vaultId && matchesAutofill(entity, identifier, normalizedUsername)
+                    }
+                ) throw AmbiguousAutofillCredentialException()
+                val matches = passwordDao.getPasswordsByVaultIdOnce(vaultId).asSequence().filter { entity ->
+                    operationContext.ensureActive()
+                    matchesAutofill(entity, identifier, normalizedUsername)
+                }.iterator()
+                val existing = if (matches.hasNext()) matches.next() else null
+                if (matches.hasNext()) throw AmbiguousAutofillCredentialException()
                 if (existing != null) {
                     val updated = existing.copy(
-                    encryptedPassword = EncryptedField.encryptSecret(
-                        password,
-                        fieldContext(existing.id, "password")
-                    ),
-                    strengthScore = PasswordStrengthChecker.evaluate(password).score,
-                    updatedAt = now
+                        encryptedPassword = EncryptedField.encryptSecret(
+                            password,
+                            fieldContext(existing.id, "password")
+                        ),
+                        strengthScore = PasswordStrengthChecker.evaluate(password).score,
+                        updatedAt = now
                     )
                     passwordDao.updateWithHistory(
                         updated,
@@ -392,7 +410,7 @@ class PasswordRepository(private val passwordDao: PasswordDao, private val datab
                         id = null,
                         vaultId = vaultId,
                         title = titleFor(identifier),
-                        username = username.trim(),
+                        username = normalizedUsername,
                         password = password,
                         url = identifier,
                         tags = emptyList(),
@@ -403,6 +421,13 @@ class PasswordRepository(private val passwordDao: PasswordDao, private val datab
             }
         }
     }
+
+    private fun matchesAutofill(entity: PasswordEntity, identifier: String, username: String): Boolean =
+        skipCorrupt {
+            val url = EncryptedField.decrypt(entity.url, fieldContext(entity.id, "url"))
+            OriginMatcher.sameTarget(url, identifier) &&
+                EncryptedField.decrypt(entity.username, fieldContext(entity.id, "username")) == username
+        } ?: false
 
     private fun titleFor(identifier: String): String = when {
         identifier.startsWith(OriginMatcher.APP_SCHEME) ->

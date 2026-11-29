@@ -3,6 +3,8 @@ package com.offlinevault
 import android.app.Application
 import android.widget.Toast
 import com.offlinevault.autofill.PendingAutofillSave
+import com.offlinevault.autofill.PendingAutofillSave.SaveReceipt.Status
+import com.offlinevault.data.repository.AmbiguousAutofillCredentialException
 import com.offlinevault.security.SessionManager
 import com.offlinevault.data.repository.DatabaseWriteGate
 import com.offlinevault.data.repository.DatabaseWriteOutcomeException
@@ -128,15 +130,21 @@ class OfflineVaultApp : Application() {
 
     private suspend fun writeAutofillCapture(capture: PendingAutofillSave.Capture, generation: Long) {
         withContext(Dispatchers.IO) {
-            DatabaseWriteGate.withTransaction(transaction = { action -> container.database.withTransaction { action() } }) {
-                SessionManager.requireActiveSession(generation)
-                val vaultId = container.vaultRepository.ensureDefault().id
-                container.passwordRepository.upsertFromAutofill(
-                    vaultId, capture.identifier, capture.username, capture.password
-                )
+            try {
+                DatabaseWriteGate.withTransaction(transaction = { action -> container.database.withTransaction { action() } }) {
+                    SessionManager.requireActiveSession(generation)
+                    val vaultId = container.vaultRepository.ensureDefault().id
+                    container.passwordRepository.saveCapturedAutofill(
+                        vaultId, capture.identifier, capture.username, capture.password
+                    )
+                }
+                capture.receipt.status = Status.SAVED
+            } catch (e: DatabaseWriteOutcomeException) {
+                // Preserve the outcome if dispatcher cancellation wins over exception delivery.
+                capture.receipt.status = if (e.committed) Status.SAVED else Status.UNKNOWN
+            } catch (_: AmbiguousAutofillCredentialException) {
+                capture.receipt.status = Status.AMBIGUOUS
             }
-            // Set before returning across a cancellable dispatcher boundary.
-            capture.receipt.saved = true
         }
     }
 
@@ -144,32 +152,27 @@ class OfflineVaultApp : Application() {
     private suspend fun persistPendingAutofillSave(generation: Long): Boolean {
         while (SessionManager.isUnlocked && SessionManager.sessionGeneration == generation) {
             val capture = PendingAutofillSave.consume() ?: return true
-            val saved = try {
+            try {
                 writeAutofillCapture(capture, generation)
-                capture.receipt.saved = true
-                true
             } catch (e: CancellationException) {
-                if (!capture.receipt.saved) retainPendingAutofillSave(capture)
+                if (capture.receipt.status == Status.PENDING) retainPendingAutofillSave(capture)
                 throw e
-            } catch (e: DatabaseWriteOutcomeException) {
-                if (e.committed) {
-                    capture.receipt.saved = true
-                } else {
-                    capture.receipt.outcomeUnknown = true
-                    Toast.makeText(this, e.message, Toast.LENGTH_LONG).show()
-                    // Drop only this consumed in-memory capture; never replay an unknown commit.
+            } catch (_: Exception) {
+                // Known failure: the receipt stays pending and may safely retry below.
+            }
+            when (capture.receipt.status) {
+                Status.SAVED -> Toast.makeText(this, "已将账号保存到密码库", Toast.LENGTH_SHORT).show()
+                Status.AMBIGUOUS -> Toast.makeText(this, "无法确认保存位置，请打开密码库手动保存", Toast.LENGTH_LONG).show()
+                Status.UNKNOWN -> {
+                    Toast.makeText(this, "保存结果未确认，请打开密码库核对，不要重复保存", Toast.LENGTH_LONG).show()
+                    // Never replay a transaction whose commit could not be confirmed.
                     return false
                 }
-                true
-            } catch (_: Exception) {
-                false
-            }
-            if (saved) {
-                Toast.makeText(this@OfflineVaultApp, "已将账号保存到密码库", Toast.LENGTH_SHORT).show()
-            } else {
-                // Requeue once, then stop so a persistent failure cannot spin or block the UI.
-                retainPendingAutofillSave(capture)
-                return false
+                Status.PENDING -> {
+                    // Requeue once, then stop so a persistent failure cannot spin.
+                    retainPendingAutofillSave(capture)
+                    return false
+                }
             }
         }
         return false

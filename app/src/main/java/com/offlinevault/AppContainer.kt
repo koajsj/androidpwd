@@ -18,8 +18,8 @@ class AppContainer(context: Context) {
     private val mnemonicManager = MnemonicManager()
 
     val securityPreferences = SecurityPreferences(context.applicationContext)
-    val keyManager = KeyManager(securityPreferences, mnemonicManager)
     val riskEngine = RiskEngine(securityPreferences)
+    val keyManager = KeyManager(securityPreferences, mnemonicManager, riskEngine)
     val integrityChecker = VaultIntegrityChecker(database)
 
     val vaultRepository = VaultRepository(database.vaultDao(), database)

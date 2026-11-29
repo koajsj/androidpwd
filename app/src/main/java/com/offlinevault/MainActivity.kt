@@ -3,6 +3,7 @@ package com.offlinevault
 import android.os.Bundle
 import android.os.SystemClock
 import android.content.res.Configuration
+import android.net.Uri
 import android.view.View
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -19,6 +20,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -83,7 +85,7 @@ class MainActivity : FragmentActivity() {
     private val screenOffReceiver = object : android.content.BroadcastReceiver() {
         override fun onReceive(context: android.content.Context?, intent: android.content.Intent?) {
             if (intent?.action == android.content.Intent.ACTION_SCREEN_OFF &&
-                lockOnScreenOff && SessionManager.isUnlocked
+                lockOnScreenOff
             ) {
                 SessionManager.lock()
             }
@@ -182,7 +184,7 @@ class MainActivity : FragmentActivity() {
         // Only the locked-screen biometric prompt may defer the timer while its CryptoObject is
         // in flight. File pickers/settings must still clear the in-memory DEK when the configured
         // timeout expires, even if the user has not returned to this activity yet.
-        if (LockGuard.suppressNextBackground && LockGuard.suppressAutoLockOnReturn) return
+        if (!SessionManager.isUnlocked && LockGuard.suppressNextBackground && LockGuard.suppressAutoLockOnReturn) return
         scheduleAutoLock()
     }
 
@@ -196,7 +198,7 @@ class MainActivity : FragmentActivity() {
             LockGuard.suppressAutoLockOnReturn = false
             // BiometricPrompt callbacks clear their guard as soon as they resolve. On OEMs where
             // the prompt briefly stops the host activity, do not discard its CryptoObject mid-flow.
-            if (deferForBiometricPrompt) return
+            if (deferForBiometricPrompt && !SessionManager.isUnlocked) return
         }
         // A document picker or system-settings page is not an authentication prompt. It must not
         // grant an extra unlocked interval: honour the configured immediate/timeout auto-lock as
@@ -243,6 +245,7 @@ private fun AppRoot() {
     val settingsVm: SettingsViewModel = viewModel(factory = ViewModelFactory.Factory)
 
     val lockState by authVm.lockState.collectAsStateWithLifecycle()
+    val activeGeneration by SessionManager.activeGeneration.collectAsStateWithLifecycle()
     val unlockState by authVm.unlockState.collectAsStateWithLifecycle()
     val biometricEnabled by authVm.biometricEnabled.collectAsStateWithLifecycle()
     val riskScore by authVm.riskScore.collectAsStateWithLifecycle()
@@ -371,12 +374,18 @@ private fun AppRoot() {
                 }
             }
 
-            AppLockState.UNLOCKED -> MainNavHost(
-                clipboardSeconds = clipboardSeconds,
-                biometricAvailable = biometricAvailable,
-                settingsViewModel = settingsVm,
-                onEnableBiometric = { onDone -> enableBiometric(onDone) }
-            )
+            AppLockState.UNLOCKED -> activeGeneration?.let { generation ->
+                // A rapid lock/unlock may conflate the Boolean state. Never reuse an old
+                // sensitive navigation tree when the in-memory session identity has changed.
+                key(generation) {
+                    MainNavHost(
+                        clipboardSeconds = clipboardSeconds,
+                        biometricAvailable = biometricAvailable,
+                        settingsViewModel = settingsVm,
+                        onEnableBiometric = { onDone -> enableBiometric(onDone) }
+                    )
+                }
+            }
     }
 }
 
@@ -405,7 +414,7 @@ private fun MainNavHost(
                 onOpenItem = { navController.navigate("detail/$it") },
                 onAddItem = {
                     val vaultId = vm.dangqianMimakuId()
-                    if (vaultId.isNotEmpty()) navController.navigate("add/$vaultId")
+                    if (vaultId.isNotEmpty()) navController.navigate("add/${Uri.encode(vaultId)}")
                 },
                 onOpenSettings = { navController.navigate("settings") }
             )

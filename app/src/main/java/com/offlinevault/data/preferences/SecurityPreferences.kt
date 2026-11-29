@@ -121,34 +121,23 @@ class SecurityPreferences(private val context: Context) {
         }
     }
 
-    suspend fun updateMasterMaterial(
-        masterSalt: String,
-        masterWrappedDek: String,
-        masterIterations: Int,
-        masterKdfVersion: String
-    ) {
-        context.dataStore.edit {
-            it[Keys.MASTER_SALT] = masterSalt
-            it[Keys.MASTER_WRAPPED_DEK] = masterWrappedDek
-            it[Keys.MASTER_ITERATIONS] = masterIterations
-            it[Keys.MASTER_KDF_VERSION] = masterKdfVersion
-        }
-    }
-
     /** Replaces master wrapping material and clears the recovery throttle in one DataStore edit. */
     suspend fun updateMasterMaterialAndResetFailures(
         masterSalt: String,
         masterWrappedDek: String,
         masterIterations: Int,
-        masterKdfVersion: String
+        masterKdfVersion: String,
+        expectedGeneration: Long
     ) {
         context.dataStore.edit {
-            it[Keys.MASTER_SALT] = masterSalt
-            it[Keys.MASTER_WRAPPED_DEK] = masterWrappedDek
-            it[Keys.MASTER_ITERATIONS] = masterIterations
-            it[Keys.MASTER_KDF_VERSION] = masterKdfVersion
-            it[Keys.FAILED_ATTEMPTS] = 0
-            it[Keys.LAST_FAILED_AT] = 0L
+            SessionManager.withActiveSessionNow(expectedGeneration) {
+                it[Keys.MASTER_SALT] = masterSalt
+                it[Keys.MASTER_WRAPPED_DEK] = masterWrappedDek
+                it[Keys.MASTER_ITERATIONS] = masterIterations
+                it[Keys.MASTER_KDF_VERSION] = masterKdfVersion
+                it[Keys.FAILED_ATTEMPTS] = 0
+                it[Keys.LAST_FAILED_AT] = 0L
+            }
         }
     }
 
@@ -287,16 +276,15 @@ class SecurityPreferences(private val context: Context) {
     val biometricEnabledFlow: Flow<Boolean> =
         context.dataStore.data.map { it[Keys.BIOMETRIC_ENABLED] ?: false }.catch { emit(false) }
 
-    suspend fun setBiometric(enabled: Boolean, wrappedDek: String?, expectedGeneration: Long? = null) {
+    suspend fun setBiometric(enabled: Boolean, wrappedDek: String?, expectedGeneration: Long) {
         context.dataStore.edit {
-            if (enabled) {
-                SessionManager.withActiveSessionNow(requireNotNull(expectedGeneration)) {
-                    it[Keys.BIOMETRIC_ENABLED] = true
+            SessionManager.withActiveSessionNow(expectedGeneration) {
+                it[Keys.BIOMETRIC_ENABLED] = enabled
+                if (enabled) {
                     it[Keys.BIOMETRIC_WRAPPED_DEK] = requireNotNull(wrappedDek)
+                } else {
+                    it.remove(Keys.BIOMETRIC_WRAPPED_DEK)
                 }
-            } else {
-                it[Keys.BIOMETRIC_ENABLED] = false
-                it.remove(Keys.BIOMETRIC_WRAPPED_DEK)
             }
         }
     }

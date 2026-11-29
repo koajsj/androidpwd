@@ -132,7 +132,7 @@ fun PasswordHealthScreen(
                         SectionCard {
                             Column {
                                 Text("恢复与备份", style = MaterialTheme.typography.titleMedium)
-                                if (recovery.credentialType.isNumeric) Text("当前使用短 PIN：取得密钥包裹文件的攻击者可离线猜测。建议在设置中改用高熵主密码。",
+                                if (recovery.credentialType.isNumeric) Text("当前使用短 PIN：取得密钥包裹文件的攻击者可离线猜测。新建密码库时建议选择长主密码。",
                                     color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodyMedium)
                                 Text("助记词：${if (recovery.mnemonic) "已配置" else "未配置或不可读取"}")
                                 Text(when (recovery.legacyAnswerPending) {

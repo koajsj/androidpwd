@@ -90,12 +90,13 @@ class AuthViewModel(
         mnemonicPhrase: String
     ) {
         if (setupJob?.isActive == true) return
+        val generation = SessionManager.sessionGeneration
         setupJob = viewModelScope.launch {
             _setupError.value = null
             _setupInProgress.value = true
             try {
                 val unlocked = withContext(Dispatchers.Default) {
-                    keyManager.setup(masterPassword, mnemonicPhrase, credentialType)
+                    keyManager.setup(masterPassword, mnemonicPhrase, credentialType, generation)
                 }
                 if (unlocked) {
                     withContext(Dispatchers.Default) {
@@ -116,10 +117,11 @@ class AuthViewModel(
 
     fun unlockWithPassword(password: String) {
         if (unlockJob?.isActive == true) return
+        val generation = SessionManager.sessionGeneration
         unlockJob = viewModelScope.launch {
             _unlockState.value = _unlockState.value.copy(isLoading = true, errorMessage = null)
             val result = try {
-                withContext(Dispatchers.Default) { keyManager.unlockWithPassword(password) }
+                withContext(Dispatchers.Default) { keyManager.unlockWithPassword(password, generation) }
             } catch (e: CancellationException) {
                 throw e
             } catch (_: Exception) {
@@ -181,6 +183,7 @@ class AuthViewModel(
 
     /** Returns a biometric-bound decrypt cipher (or null if biometric isn't usable). */
     fun prepareBiometricCipher(onReady: (Cipher?) -> Unit) {
+        val generation = SessionManager.sessionGeneration
         viewModelScope.launch {
             val risk = try {
                 withContext(Dispatchers.Default) { riskEngine.evaluateNow() }
@@ -199,7 +202,7 @@ class AuthViewModel(
                 return@launch
             }
             val cipher = try {
-                withContext(Dispatchers.Default) { keyManager.biometricDecryptCipher() }
+                withContext(Dispatchers.Default) { keyManager.biometricDecryptCipher(generation) }
             } catch (e: CancellationException) {
                 throw e
             } catch (_: VaultLockedException) {
@@ -210,15 +213,9 @@ class AuthViewModel(
                 null
             }
             if (cipher == null && biometricEnabled.value) {
-                try {
-                    withContext(Dispatchers.Default) { keyManager.disableBiometric() }
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (_: Exception) {
-                    // The password path remains available even if stale biometric state persists.
-                }
+                // A transient provider or DataStore error must not destroy the enrollment.
                 _unlockState.value = _unlockState.value.copy(
-                    errorMessage = "指纹解锁已失效，请使用主密码并在设置中重新启用"
+                    errorMessage = "当前无法使用指纹，请输入解锁凭据；若持续失败，可在设置中重新启用指纹"
                 )
             }
             onReady(cipher)
@@ -249,10 +246,11 @@ class AuthViewModel(
     }
 
     fun recoverWithMnemonic(mnemonic: String, newMasterPassword: String, onResult: (Boolean, String?) -> Unit) {
+        val generation = SessionManager.sessionGeneration
         viewModelScope.launch {
             try {
                 when (val result = withContext(Dispatchers.Default) {
-                    keyManager.recoverWithMnemonic(mnemonic, newMasterPassword)
+                    keyManager.recoverWithMnemonic(mnemonic, newMasterPassword, generation)
                 }) {
                     is UnlockResult.Success -> onResult(true, "主密码已重置，请使用新主密码重新解锁")
                     is UnlockResult.WrongCredential -> onResult(false, "助记词错误")

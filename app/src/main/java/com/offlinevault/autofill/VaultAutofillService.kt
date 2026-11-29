@@ -22,6 +22,7 @@ import android.widget.Toast
 import com.offlinevault.MainActivity
 import com.offlinevault.OfflineVaultApp
 import com.offlinevault.R
+import com.offlinevault.autofill.PendingAutofillSave.SaveReceipt.Status
 import com.offlinevault.security.SessionManager
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CancellationException
@@ -301,20 +302,14 @@ class VaultAutofillService : AutofillService() {
         }
         if (expectedGeneration != null) {
             val app = application as OfflineVaultApp
+            val receipt = capture.receipt
             // The application consumer reports Android Toasts; database work switches to IO there.
             serviceScope.launch(Dispatchers.Main.immediate) {
                 try {
                     app.savePendingAutofillCaptures(expectedGeneration)
-                    if (capture.receipt.saved) {
-                        callback.safeSuccess()
-                    } else if (capture.receipt.outcomeUnknown) {
-                        callback.safeFailure("保存结果未确认，请打开密码库核对，不要重复保存")
-                    } else {
-                        callback.safeFailure("本次保存未完成，请打开应用解锁或重新触发保存")
-                    }
+                    callback.reportSaveStatus(receipt.status)
                 } catch (e: CancellationException) {
-                    if (capture.receipt.saved) callback.safeSuccess()
-                    else callback.safeFailure("保存结果未确认，请打开密码库核对，不要重复保存")
+                    callback.reportSaveStatus(receipt.status)
                     throw e
                 } catch (_: Exception) {
                     callback.safeFailure("无法保存到密码库，请打开应用后重试")
@@ -356,6 +351,15 @@ class VaultAutofillService : AutofillService() {
         runCatching { onSuccess(response) }
     }
 
+    private fun SaveCallback.reportSaveStatus(status: Status) {
+        when (status) {
+            Status.SAVED -> safeSuccess()
+            Status.UNKNOWN -> safeFailure("保存结果未确认，请打开密码库核对，不要重复保存")
+            Status.AMBIGUOUS -> safeFailure("无法确认保存位置，请打开密码库手动保存")
+            Status.PENDING -> safeFailure("本次保存未完成，请打开应用解锁或重新触发保存")
+        }
+    }
+
     private fun SaveCallback.safeSuccess() {
         runCatching { onSuccess() }
     }
@@ -388,8 +392,8 @@ class VaultAutofillService : AutofillService() {
             this,
             nextAuthenticationRequestCode.getAndIncrement(),
             intent,
-            // Only use extras bound to this explicit intent, not external fill-in data.
-            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_CANCEL_CURRENT
+            // Use only the bound extras, and consume the launch authorization once.
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_ONE_SHOT or PendingIntent.FLAG_CANCEL_CURRENT
         )
         val presentation = RemoteViews(packageName, R.layout.autofill_item).apply {
             setTextViewText(R.id.autofill_title, "选择账号填充")
@@ -481,8 +485,13 @@ class VaultAutofillService : AutofillService() {
             node.className,
             node.htmlInfo?.tag
         )
-        val htmlAttributes = node.htmlInfo?.attributes.orEmpty().flatMap { attr ->
-            listOfNotNull(attr.first, attr.second)
+        // Input values (especially HTML "value") are not field semantics; they can change
+        // between Fill and Save and must never influence which field we treat as the password.
+        val htmlAttributes = node.htmlInfo?.attributes.orEmpty().mapNotNull { attr ->
+            when (attr.first?.lowercase(Locale.ROOT)) {
+                "autocomplete", "type", "name", "id", "placeholder", "aria-label" -> attr.second
+                else -> null
+            }
         }
         return (direct + htmlAttributes).map { it.lowercase(Locale.ROOT) }
     }

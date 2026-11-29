@@ -151,18 +151,23 @@ object SessionManager {
      * This API returns no sensitive result and is not a replacement for guarded reads.
      */
     internal suspend fun withCredentialWrite(block: suspend (Long) -> Unit) {
-        withPinnedSession(validateResult = false, block)
+        withPinnedSession(validateResult = false, block = block)
     }
 
     /** The database gate validates inside its transaction, not after a successful commit. */
-    internal suspend fun <T> withDatabaseWrite(block: suspend () -> T): T =
-        withPinnedSession(validateResult = false) { block() }
+    internal suspend fun <T> withDatabaseWrite(expectedGeneration: Long, block: suspend () -> T): T =
+        withPinnedSession(validateResult = false, expectedGeneration = expectedGeneration) { block() }
 
-    private suspend fun <T> withPinnedSession(validateResult: Boolean, block: suspend (Long) -> T): T {
+    private suspend fun <T> withPinnedSession(
+        validateResult: Boolean,
+        expectedGeneration: Long? = null,
+        block: suspend (Long) -> T
+    ): T {
         val generation: Long
         sessionLock.lock()
         try {
             if (changingSession || !isUnlocked || dek == null) throw VaultLockedException("Vault is locked")
+            if (expectedGeneration != null) requireActiveSession(expectedGeneration)
             activeOperations++
             generation = sessionGenerationCounter.get()
         } finally {

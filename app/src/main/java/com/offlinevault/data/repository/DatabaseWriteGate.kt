@@ -56,11 +56,11 @@ internal object DatabaseWriteGate {
         var bodyAbort: Exception? = null
         try {
             return withWrite {
-                val generation = SessionManager.requireActiveSession()
+                val generation = checkNotNull(coroutineContext[Ownership]).generation
                 if (coroutineContext[TransactionOwnership] != null) {
                     return@withWrite SessionManager.withActiveSession { block() }
                 }
-                SessionManager.withDatabaseWrite {
+                SessionManager.withDatabaseWrite(generation) {
                     val result = transaction {
                         withContext(TransactionOwnership()) {
                             bodyEntered = true

@@ -2,9 +2,8 @@ package com.offlinevault.autofill
 
 import com.offlinevault.security.KeystoreManager
 import java.io.ByteArrayInputStream
-import java.io.ByteArrayOutputStream
 import java.io.DataInputStream
-import java.io.DataOutputStream
+import java.nio.ByteBuffer
 
 /**
  * Holds credentials captured by the autofill Save flow while the vault is locked.
@@ -26,8 +25,9 @@ object PendingAutofillSave {
     }
 
     internal class SaveReceipt {
-        @Volatile var saved = false
-        @Volatile var outcomeUnknown = false
+        enum class Status { PENDING, SAVED, UNKNOWN, AMBIGUOUS }
+
+        @Volatile var status = Status.PENDING
     }
 
     private const val MAX_PENDING_AGE_MS = 5 * 60 * 1000L
@@ -75,10 +75,10 @@ object PendingAutofillSave {
         val encrypted = try {
             KeystoreManager.wrapWithDeviceKey(plain)
         } catch (_: Exception) {
-            plain.fill(0)
             return false
+        } finally {
+            plain.fill(0)
         }
-        plain.fill(0)
         val entry = PendingCapture(encrypted, capture.receipt, capture.capturedAt)
         if (first) pending.addFirst(entry) else pending.addLast(entry)
         return true
@@ -114,13 +114,28 @@ object PendingAutofillSave {
     }
 
     private fun encode(capture: Capture): ByteArray {
-        val output = ByteArrayOutputStream()
-        DataOutputStream(output).use { stream ->
-            stream.writeField(capture.identifier)
-            stream.writeField(capture.username)
-            stream.writeField(capture.password)
+        val values = listOf(capture.identifier, capture.username, capture.password)
+        val fields = arrayOfNulls<ByteArray>(values.size)
+        try {
+            var size = values.size * Int.SIZE_BYTES
+            values.forEachIndexed { index, value ->
+                require(value.length <= MAX_FIELD_BYTES) { "Autofill field is too large" }
+                val bytes = value.toByteArray(Charsets.UTF_8)
+                fields[index] = bytes
+                require(bytes.size <= MAX_FIELD_BYTES) { "Autofill field is too large" }
+                size += bytes.size
+            }
+            // Allocate once; a growing stream leaves additional copies of plaintext behind.
+            val output = ByteBuffer.allocate(size)
+            for (field in fields) {
+                val bytes = checkNotNull(field)
+                output.putInt(bytes.size)
+                output.put(bytes)
+            }
+            return output.array()
+        } finally {
+            fields.forEach { it?.fill(0) }
         }
-        return output.toByteArray()
     }
 
     private fun decode(bytes: ByteArray): Capture =
@@ -131,17 +146,6 @@ object PendingAutofillSave {
                 password = stream.readField()
             )
         }
-
-    private fun DataOutputStream.writeField(value: String) {
-        val bytes = value.toByteArray(Charsets.UTF_8)
-        try {
-            require(bytes.size <= MAX_FIELD_BYTES) { "Autofill field is too large" }
-            writeInt(bytes.size)
-            write(bytes)
-        } finally {
-            bytes.fill(0)
-        }
-    }
 
     private fun DataInputStream.readField(): String {
         val size = readInt()

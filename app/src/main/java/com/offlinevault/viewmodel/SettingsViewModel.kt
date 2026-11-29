@@ -114,9 +114,12 @@ class SettingsViewModel(
 
     fun changeMasterPassword(old: String, new: String, onResult: (Boolean, String?) -> Unit) {
         if (changeMasterJob?.isActive == true) return
+        val generation = SessionManager.sessionGeneration
         changeMasterJob = viewModelScope.launch {
             try {
-                when (val result = withContext(Dispatchers.Default) { keyManager.changeMasterPassword(old, new) }) {
+                when (val result = withContext(Dispatchers.Default) {
+                    keyManager.changeMasterPassword(old, new, generation)
+                }) {
                     is UnlockResult.Success -> onResult(true, null)
                     is UnlockResult.WrongCredential -> onResult(false, "当前密码不正确")
                     is UnlockResult.Delayed -> onResult(
@@ -227,8 +230,9 @@ class SettingsViewModel(
     }
 
     fun disableBiometric(onResult: (Boolean) -> Unit = {}) {
+        val generation = SessionManager.sessionGeneration
         viewModelScope.launch {
-            onResult(withContext(Dispatchers.Default) { runAction { keyManager.disableBiometric() } })
+            onResult(withContext(Dispatchers.Default) { runAction { keyManager.disableBiometric(generation) } })
         }
     }
 

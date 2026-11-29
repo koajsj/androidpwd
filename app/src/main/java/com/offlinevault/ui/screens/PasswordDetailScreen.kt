@@ -53,6 +53,8 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.Lifecycle
 import com.offlinevault.security.PasswordStrengthChecker
+import com.offlinevault.security.SessionManager
+import com.offlinevault.security.VaultLockedException
 import com.offlinevault.ui.components.SectionCard
 import com.offlinevault.ui.components.StrengthMeter
 import com.offlinevault.ui.components.SectionHeading
@@ -78,6 +80,7 @@ fun PasswordDetailScreen(
     val history by viewModel.history.collectAsStateWithLifecycle()
 
     val context = LocalContext.current
+    val generation = remember(passwordId) { SessionManager.sessionGeneration }
     val snackbar = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
     var reveal by remember(passwordId) { mutableStateOf(false) }
@@ -98,6 +101,17 @@ fun PasswordDetailScreen(
     }
 
     fun toast(message: String) = scope.launch { snackbar.showSnackbar(message) }
+
+    fun copySensitive(label: String, value: String, successMessage: String) {
+        val copied = try {
+            SessionManager.withActiveSessionNow(generation) {
+                ClipboardHelper.copySensitive(context, label, value, clipboardSeconds)
+            }
+        } catch (_: VaultLockedException) {
+            return
+        }
+        toast(if (copied) successMessage else "复制失败，请重试")
+    }
 
     Scaffold(
         containerColor = androidx.compose.ui.graphics.Color.Transparent,
@@ -172,11 +186,7 @@ fun PasswordDetailScreen(
                         value = current.username.ifEmpty { "—" },
                         onCopy = if (current.username.isNotEmpty()) {
                             {
-                                val copied = ClipboardHelper.copySensitive(context, "用户名", current.username, clipboardSeconds)
-                                toast(
-                                    if (!copied) "复制失败，请重试"
-                                    else "用户名已复制"
-                                )
+                                copySensitive("用户名", current.username, "用户名已复制")
                             }
                         } else null
                     )
@@ -209,11 +219,7 @@ fun PasswordDetailScreen(
                             )
                         }
                         IconButton(onClick = {
-                            val copied = ClipboardHelper.copySensitive(context, "密码", current.password, clipboardSeconds)
-                            toast(
-                                if (!copied) "复制失败，请重试"
-                                else "密码已复制，后台清除可能延迟"
-                            )
+                            copySensitive("密码", current.password, "密码已复制，后台清除可能延迟")
                         }, enabled = hasPassword) {
                             Icon(ImageVector.vectorResource(R.drawable.ic_content_copy), contentDescription = "复制密码", tint = MaterialTheme.colorScheme.primary)
                         }
@@ -241,8 +247,7 @@ fun PasswordDetailScreen(
                         label = "网站",
                         value = current.url,
                         onCopy = {
-                            val copied = ClipboardHelper.copyPlain(context, "网址", current.url)
-                            toast(if (copied) "网址已复制" else "复制失败，请重试")
+                            copySensitive("网址", current.url, "网址已复制")
                         }
                     )
                 }
@@ -332,11 +337,7 @@ fun PasswordDetailScreen(
                                 Modifier
                                     .fillMaxWidth()
                                     .clickable {
-                                        val copied = ClipboardHelper.copySensitive(context, "历史密码", entry.password, clipboardSeconds)
-                                        toast(
-                                            if (!copied) "复制失败，请重试"
-                                            else "已复制，后台清除可能延迟"
-                                        )
+                                        copySensitive("历史密码", entry.password, "已复制，后台清除可能延迟")
                                     }
                                     .padding(vertical = 10.dp),
                                 verticalAlignment = Alignment.CenterVertically

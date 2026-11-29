@@ -6,6 +6,7 @@ import android.os.Build
 import android.os.Bundle
 import android.os.SystemClock
 import android.service.autofill.Dataset
+import android.view.View
 import android.view.WindowManager
 import android.view.autofill.AutofillId
 import android.view.autofill.AutofillManager
@@ -113,6 +114,7 @@ class AutofillSearchActivity : FragmentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+        window.decorView.importantForAutofill = View.IMPORTANT_FOR_AUTOFILL_NO_EXCLUDE_DESCENDANTS
         setResult(RESULT_CANCELED, Intent().putExtras(Bundle.EMPTY))
 
         val usernameId = intent.autofillIdExtra(EXTRA_USERNAME_ID)

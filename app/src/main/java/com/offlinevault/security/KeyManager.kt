@@ -32,7 +32,8 @@ sealed interface UnlockResult {
  */
 class KeyManager(
     private val prefs: SecurityPreferences,
-    private val mnemonicManager: MnemonicManager
+    private val mnemonicManager: MnemonicManager,
+    private val riskEngine: RiskEngine
 ) {
     companion object {
         private const val DEVICE_WRAPPED_PREFIX = "ks:v1:"
@@ -59,8 +60,10 @@ class KeyManager(
 
     // Serialize verification with credential replacement. Do not recheck after a successful
     // persistent write: a later lock must not turn an acknowledged commit into a retryable error.
-    private suspend fun <T> credentialOperation(block: suspend () -> T): T {
-        val generation = SessionManager.sessionGeneration
+    private suspend fun <T> credentialOperation(
+        generation: Long = SessionManager.sessionGeneration,
+        block: suspend () -> T
+    ): T {
         return credentialMutex.withLock {
             if (generation != SessionManager.sessionGeneration) {
                 throw VaultLockedException("Authentication session expired")
@@ -73,19 +76,23 @@ class KeyManager(
     suspend fun setup(
         masterPassword: String,
         mnemonicPhrase: String,
-        credentialType: CredentialType = CredentialType.PASSWORD
-    ): Boolean = credentialOperation {
-        setupInternal(masterPassword, mnemonicPhrase, credentialType)
+        credentialType: CredentialType,
+        generation: Long
+    ): Boolean = credentialOperation(generation) {
+        setupInternal(masterPassword, mnemonicPhrase, credentialType, generation)
     }
 
-    suspend fun unlockWithPassword(masterPassword: String): UnlockResult =
-        credentialOperation { unlockWithPasswordInternal(masterPassword) }
+    suspend fun unlockWithPassword(masterPassword: String, generation: Long): UnlockResult =
+        credentialOperation(generation) { unlockWithPasswordInternal(masterPassword, generation) }
 
-    suspend fun recoverWithMnemonic(mnemonicPhrase: String, newMasterPassword: String): UnlockResult =
-        credentialOperation { recoverWithMnemonicInternal(mnemonicPhrase, newMasterPassword) }
+    suspend fun recoverWithMnemonic(mnemonicPhrase: String, newMasterPassword: String, generation: Long): UnlockResult =
+        credentialOperation(generation) { recoverWithMnemonicInternal(mnemonicPhrase, newMasterPassword, generation) }
 
-    suspend fun changeMasterPassword(oldPassword: String, newPassword: String): UnlockResult =
-        credentialOperation { changeMasterPasswordInternal(oldPassword, newPassword) }
+    suspend fun changeMasterPassword(oldPassword: String, newPassword: String, expectedGeneration: Long): UnlockResult =
+        credentialOperation {
+            SessionManager.requireActiveSession(expectedGeneration)
+            changeMasterPasswordInternal(oldPassword, newPassword, expectedGeneration)
+        }
 
     suspend fun verifyMasterCredential(masterPassword: String): UnlockResult =
         credentialOperation { verifyMasterCredentialInternal(masterPassword) }
@@ -103,9 +110,9 @@ class KeyManager(
     private suspend fun setupInternal(
         masterPassword: String,
         mnemonicPhrase: String,
-        credentialType: CredentialType
+        credentialType: CredentialType,
+        generation: Long
     ): Boolean {
-        val generation = SessionManager.sessionGeneration
         require(masterPassword.isNotBlank() && credentialType.isValid(masterPassword)) { "解锁凭据格式无效" }
         val normalizedMnemonic = mnemonicManager.normalize(mnemonicPhrase)
         require(mnemonicManager.isValidPhrase(normalizedMnemonic)) { "助记词格式无效" }
@@ -150,8 +157,7 @@ class KeyManager(
         )
     }
 
-    private suspend fun unlockWithPasswordInternal(masterPassword: String): UnlockResult {
-        val generation = SessionManager.sessionGeneration
+    private suspend fun unlockWithPasswordInternal(masterPassword: String, generation: Long): UnlockResult {
         val delay = unlockDelaySeconds()
         if (delay > 0) return UnlockResult.Delayed(delay)
 
@@ -190,8 +196,11 @@ class KeyManager(
     }
 
     /** Final recovery path: 12-word phrase recovers the DEK and only resets the master password. */
-    private suspend fun recoverWithMnemonicInternal(mnemonicPhrase: String, newMasterPassword: String): UnlockResult {
-        val generation = SessionManager.sessionGeneration
+    private suspend fun recoverWithMnemonicInternal(
+        mnemonicPhrase: String,
+        newMasterPassword: String,
+        generation: Long
+    ): UnlockResult {
         if (!validReplacementCredential(newMasterPassword)) return UnlockResult.Error("新解锁凭据格式无效")
         val delay = unlockDelaySeconds()
         if (delay > 0) return UnlockResult.Delayed(delay)
@@ -255,7 +264,11 @@ class KeyManager(
     }
 
     /** Change master password: verify the old one, then re-wrap the DEK under the new one. */
-    private suspend fun changeMasterPasswordInternal(oldPassword: String, newPassword: String): UnlockResult {
+    private suspend fun changeMasterPasswordInternal(
+        oldPassword: String,
+        newPassword: String,
+        expectedGeneration: Long
+    ): UnlockResult {
         if (!validReplacementCredential(newPassword)) return UnlockResult.Error("新解锁凭据格式无效")
         val delay = unlockDelaySeconds()
         if (delay > 0) return UnlockResult.Delayed(delay)
@@ -285,7 +298,7 @@ class KeyManager(
         val dek = secretKeyFromBytes(dekBytes)
         return try {
             invalidateCredentialAuthorizations()
-            rewrapMaster(dek, newPassword, resetFailures = true)
+            rewrapMaster(dek, newPassword, expectedGeneration)
             UnlockResult.Success
         } finally {
             CryptoManager.destroyKey(dek)
@@ -475,28 +488,20 @@ class KeyManager(
     private suspend fun rewrapMaster(
         dek: SecretKey,
         newPassword: String,
-        resetFailures: Boolean = false
+        expectedGeneration: Long
     ) {
         val salt = CryptoManager.newSalt()
         try {
             val kdf = KdfVersions.current()
             val wrapped = wrapDekWithSecret(newPassword, salt, kdf, dek)
             try {
-                if (resetFailures) {
-                    prefs.updateMasterMaterialAndResetFailures(
-                        masterSalt = CryptoManager.encode(salt),
-                        masterWrappedDek = encodeWrappedDek(wrapped),
-                        masterIterations = kdf.iterations,
-                        masterKdfVersion = kdf.version
-                    )
-                } else {
-                    prefs.updateMasterMaterial(
-                        masterSalt = CryptoManager.encode(salt),
-                        masterWrappedDek = encodeWrappedDek(wrapped),
-                        masterIterations = kdf.iterations,
-                        masterKdfVersion = kdf.version
-                    )
-                }
+                prefs.updateMasterMaterialAndResetFailures(
+                    masterSalt = CryptoManager.encode(salt),
+                    masterWrappedDek = encodeWrappedDek(wrapped),
+                    masterIterations = kdf.iterations,
+                    masterKdfVersion = kdf.version,
+                    expectedGeneration = expectedGeneration
+                )
             } finally {
                 wrapped.fill(0)
             }
@@ -590,18 +595,19 @@ class KeyManager(
         }
     }
 
-    suspend fun disableBiometric(): Unit = credentialOperation {
+    suspend fun disableBiometric(expectedGeneration: Long): Unit = credentialOperation {
+        SessionManager.requireActiveSession(expectedGeneration)
+        prefs.setBiometric(enabled = false, wrappedDek = null, expectedGeneration = expectedGeneration)
         biometricUnlockAuthorization = null
         biometricEnableAuthorization = null
-        prefs.setBiometric(enabled = false, wrappedDek = null)
         KeystoreManager.deleteBiometricKey()
     }
 
     /** Builds a decrypt cipher (gated by biometrics) for the stored wrapped DEK, or null if unavailable. */
-    suspend fun biometricDecryptCipher(): Cipher? = credentialOperation { biometricDecryptCipherInternal() }
+    suspend fun biometricDecryptCipher(generation: Long): Cipher? =
+        credentialOperation(generation) { biometricDecryptCipherInternal(generation) }
 
-    private suspend fun biometricDecryptCipherInternal(): Cipher? {
-        val generation = SessionManager.sessionGeneration
+    private suspend fun biometricDecryptCipherInternal(generation: Long): Cipher? {
         biometricUnlockAuthorization = null
         if (!prefs.biometricEnabledFlow.first()) return null
         val blobB64 = prefs.biometricWrappedDek() ?: return null
@@ -644,6 +650,14 @@ class KeyManager(
         val blobB64 = prefs.biometricWrappedDek() ?: return UnlockResult.Error("尚未启用指纹解锁")
         if (blobB64 != authorization.wrappedDek) return UnlockResult.Error("指纹验证已失效，请重新验证")
         return try {
+            // Policy can change while the prompt is open. Check again inside the credential
+            // operation, before decrypting the DEK or resetting failed attempts.
+            if (!riskEngine.evaluateNow().allowsBiometricOnly) {
+                return UnlockResult.Error("当前安全风险较高，请输入解锁凭据")
+            }
+            if (generation != SessionManager.sessionGeneration) {
+                return UnlockResult.Error("指纹验证已失效，请重新验证")
+            }
             val blob = CryptoManager.decode(blobB64)
             val (iv, ciphertext) = try {
                 KeystoreManager.splitIv(blob)
@@ -683,7 +697,8 @@ class KeyManager(
      * the legacy Keystore key is still available.
      */
     suspend fun migrateLegacyDeviceWrappedMaterial() = credentialOperation {
-        masterWrappedDekBytes()?.fill(0)
+        SessionManager.requireActiveSession()
+        masterWrappedDekBytes(migrate = true)?.fill(0)
         if (!prefs.mnemonicWrappedDek().isNullOrBlank()) {
             mnemonicWrappedDekBytes()?.fill(0)
         }
@@ -711,10 +726,10 @@ class KeyManager(
         return CryptoManager.encode(wrappedDek)
     }
 
-    private suspend fun masterWrappedDekBytes(): ByteArray? {
+    private suspend fun masterWrappedDekBytes(migrate: Boolean = false): ByteArray? {
         val stored = prefs.masterWrappedDek()
         return decodeStoredWrappedDek(stored) {
-            prefs.updateMasterWrappedDekIfUnchanged(stored.orEmpty(), it)
+            if (migrate) prefs.updateMasterWrappedDekIfUnchanged(stored.orEmpty(), it)
         }
     }
 

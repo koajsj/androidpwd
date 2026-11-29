@@ -5,6 +5,7 @@ import com.offlinevault.data.dao.VaultDao
 import com.offlinevault.data.model.PasswordEntity
 import com.offlinevault.data.model.PasswordHistoryEntity
 import com.offlinevault.data.model.VaultEntity
+import com.offlinevault.data.repository.AmbiguousAutofillCredentialException
 import com.offlinevault.data.repository.PasswordRepository
 import com.offlinevault.data.repository.VaultRepository
 import com.offlinevault.security.CryptoManager
@@ -243,6 +244,17 @@ class BackupManagerTest {
         assertTrue(passwordDao.getAllIncludingTrashedOnce().isEmpty())
     }
 
+    @Test fun permanentDeleteCannotRemoveAnItemRestoredFromTrash() = runBlocking {
+        val vault = vaultRepository.create("个人", "lock")
+        val id = passwordRepository.save(null, vault.id, "Example", "user", "original", "", emptyList(), "")
+        passwordRepository.deleteById(id)
+        passwordRepository.restore(id)
+        assertThrows(IllegalArgumentException::class.java) {
+            runBlocking { passwordRepository.permanentlyDelete(id) }
+        }
+        assertEquals("original", passwordRepository.getDecrypted(id)?.password)
+    }
+
     @Test fun detailObservationCanBeDecryptedWithoutDoubleDecryptingMetadata() = runBlocking {
         val vault = vaultRepository.create("个人", "lock")
         val id = passwordRepository.save(null, vault.id, "标题", "user", "secret",
@@ -335,6 +347,51 @@ class BackupManagerTest {
         assertEquals(1, passwordDao.getPasswordsByVaultIdOnce(vault.id).size)
     }
 
+    @Test fun chromeOverwritePreservesFieldsMissingFromTheFile() = runBlocking {
+        val vault = vaultRepository.create("Synthetic", "lock")
+        val id = passwordRepository.save(null, vault.id, "Example", "user", "before",
+            "https://example.com", listOf("work"), "synthetic note", favorite = true)
+        val result = importCsvAndAcknowledge(
+            "name,url,username,password\nExample,https://example.com,user,after",
+            vault.id, ImportConflictStrategy.OVERWRITE
+        )
+        assertEquals(1, result.updated)
+        val updated = requireNotNull(passwordRepository.getDecrypted(id))
+        assertEquals("after", updated.password)
+        assertEquals("synthetic note", updated.note)
+        assertEquals(listOf("work"), updated.tags)
+        assertTrue(updated.favorite)
+    }
+
+    @Test fun overwriteSkipsAmbiguousMatches() = runBlocking {
+        val vault = vaultRepository.create("Synthetic", "lock")
+        val ids = listOf("first", "second").map { password ->
+            passwordRepository.save(null, vault.id, "Example", "user", password,
+                "https://example.com", emptyList(), "")
+        }
+        val result = importCsvAndAcknowledge(
+            "name,url,username,password\nExample,https://example.com,user,replacement",
+            vault.id, ImportConflictStrategy.OVERWRITE
+        )
+        assertEquals(0, result.updated)
+        assertEquals(0, result.imported)
+        assertEquals(1, result.skippedDuplicates)
+        assertEquals(listOf("first", "second"), ids.map { passwordRepository.getDecrypted(it)?.password })
+    }
+
+    @Test fun chromeOverwriteRejectsARowMissingThePasswordCell() = runBlocking {
+        val vault = vaultRepository.create("Synthetic", "lock")
+        val id = passwordRepository.save(null, vault.id, "Example", "user", "original",
+            "https://example.com", emptyList(), "")
+        val result = importCsvAndAcknowledge(
+            "name,url,username,password\nExample,https://example.com,user",
+            vault.id, ImportConflictStrategy.OVERWRITE
+        )
+        assertEquals(0, result.updated)
+        assertEquals(1, result.failed)
+        assertEquals("original", passwordRepository.getDecrypted(id)?.password)
+    }
+
     @Test fun sameTitleAndUsernameOnDifferentHostsAreNotDuplicates() = runBlocking {
         val vault = vaultRepository.create("个人", "lock")
         passwordRepository.save(
@@ -416,6 +473,43 @@ class BackupManagerTest {
         )
     }
 
+    @Test fun autofillUpsertDoesNotOverwriteAnAmbiguousMatch() = runBlocking {
+        val vault = vaultRepository.create("Synthetic", "lock")
+        val ids = listOf("first", "second").map { password ->
+            passwordRepository.save(null, vault.id, "Example", "user", password,
+                "https://example.com", emptyList(), "")
+        }
+        assertThrows(AmbiguousAutofillCredentialException::class.java) {
+            runBlocking { passwordRepository.upsertFromAutofill(vault.id, "example.com", "user", "replacement") }
+        }
+        assertEquals(listOf("first", "second"), ids.map { passwordRepository.getDecrypted(it)?.password })
+        assertEquals(2, passwordDao.getPasswordsByVaultIdOnce(vault.id).size)
+    }
+
+    @Test fun capturedAutofillDoesNotOverwriteOrDuplicateAcrossVaults() = runBlocking {
+        val otherVault = vaultRepository.create("个人", "lock")
+        val fallbackVault = vaultRepository.create("工作", "lock")
+        val otherId = passwordRepository.save(null, otherVault.id, "Example", "user", "other-original",
+            "https://example.com", emptyList(), "")
+
+        fun assertCaptureRejected() {
+            assertThrows(AmbiguousAutofillCredentialException::class.java) {
+                runBlocking {
+                    passwordRepository.saveCapturedAutofill(fallbackVault.id, "example.com", "user", "replacement")
+                }
+            }
+        }
+
+        assertCaptureRejected()
+        assertTrue(passwordRepository.decryptedForVault(fallbackVault.id).isEmpty())
+
+        val fallbackId = passwordRepository.save(null, fallbackVault.id, "Example", "user", "fallback-original",
+            "https://example.com", emptyList(), "")
+        assertCaptureRejected()
+        assertEquals("fallback-original", passwordRepository.getDecrypted(fallbackId)?.password)
+        assertEquals("other-original", passwordRepository.getDecrypted(otherId)?.password)
+    }
+
     @Test fun lockedSessionRejectsAllPasswordRepositoryWrites() = runBlocking {
         val vault = vaultRepository.create("个人", "lock")
         val id = passwordRepository.save(
@@ -441,6 +535,7 @@ class BackupManagerTest {
             { passwordRepository.emptyTrash() },
             { passwordRepository.purgeExpiredTrash() },
             { passwordRepository.upsertFromAutofill(vault.id, "example.com", "user", "new") },
+            { passwordRepository.saveCapturedAutofill(vault.id, "example.com", "user", "new") },
             { passwordRepository.importDecrypted(vault.id, emptyList()) }
         )
         writes.forEach { write ->
@@ -590,9 +685,11 @@ class BackupManagerTest {
 
         override suspend fun update(item: PasswordEntity) = insert(item)
 
-        override suspend fun delete(item: PasswordEntity) {
-            rows.value = rows.value.filterNot { it.id == item.id }
-            history.value = history.value.filterNot { it.passwordId == item.id }
+        override suspend fun permanentlyDeleteTrashed(id: String): Int {
+            if (rows.value.none { it.id == id && it.deletedAt > 0L }) return 0
+            rows.value = rows.value.filterNot { it.id == id }
+            history.value = history.value.filterNot { it.passwordId == id }
+            return 1
         }
 
         override suspend fun getById(id: String): PasswordEntity? = rows.value.firstOrNull { it.id == id }
