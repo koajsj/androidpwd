@@ -43,6 +43,21 @@ class DatabaseWriteGateTest {
         assertFalse(outcome.committed)
     }
 
+    @Test fun rollbackFailureSuppressedOnTheAbortIsStillUnknown() = runBlocking {
+        val rollbackFailure = IllegalStateException("Synthetic rollback IO failure")
+        val outcome = assertThrows(DatabaseWriteOutcomeException::class.java) {
+            runBlocking {
+                DatabaseWriteGate.withTransaction(transaction = { action ->
+                    withContext(Dispatchers.Default) {
+                        try { action() } catch (e: Exception) { e.addSuppressed(rollbackFailure); throw e }
+                    }
+                }) { throw IllegalArgumentException("Synthetic body failure") }
+            }
+        }
+        assertFalse(outcome.committed)
+        assertTrue(outcome.cause?.suppressed?.singleOrNull() === rollbackFailure)
+    }
+
     @Test fun committedWriteIsNotReportedAsRolledBackWhenLockFollowsCommit() = runBlocking {
         var persisted = 0
         val outcome = assertThrows(DatabaseWriteOutcomeException::class.java) {
@@ -77,6 +92,16 @@ class DatabaseWriteGateTest {
             DatabaseWriteGate.withTransaction(transaction = { action -> action() }) { throw failure }
         }.exceptionOrNull()
         assertTrue(caught === failure)
+    }
+
+    @Test fun cancellationFromTheTransactionBodyIsPreservedAfterRollback() = runBlocking {
+        val cancellation = CancellationException("Synthetic body cancellation")
+        val caught = runCatching {
+            DatabaseWriteGate.withTransaction(
+                transaction = { action -> withContext(Dispatchers.Default) { action() } }
+            ) { throw cancellation }
+        }.exceptionOrNull()
+        assertTrue(caught === cancellation)
     }
 
     @Test fun cancellationAfterCompletedBodyHasAnExplicitUnknownOutcome() = runBlocking {

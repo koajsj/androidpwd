@@ -1,12 +1,13 @@
 package com.offlinevault.data.repository
 
+import com.offlinevault.security.SessionManager
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlin.coroutines.AbstractCoroutineContextElement
 import kotlin.coroutines.CoroutineContext
 import kotlin.coroutines.coroutineContext
-import com.offlinevault.security.SessionManager
 
 /** Never treat this as a rolled-back write or automatically replay it. Contains no user data. */
 class DatabaseWriteOutcomeException(val committed: Boolean, cause: Throwable? = null) : IllegalStateException(
@@ -29,18 +30,30 @@ internal object DatabaseWriteGate {
         companion object Key : CoroutineContext.Key<TransactionOwnership>
     }
 
+    // Coroutines may copy ordinary exceptions at dispatcher boundaries. These private signals
+    // carry the original as instance state and let us recognize an unmodified rollback signal.
+    private sealed interface BodyAbort {
+        val original: Exception
+    }
+
+    private class BodyFailure(override val original: Exception) : RuntimeException(null, original), BodyAbort
+
+    // Keep cancellation a cancellation while it crosses the transaction boundary.
+    private class BodyCancellation(override val original: CancellationException) : CancellationException(), BodyAbort {
+        init { initCause(original) }
+    }
+
     /**
-     * [transaction] must return only after commit, or throw and roll back its block. Room provides
-     * that contract in production; a completed block without an acknowledged commit is UNKNOWN.
+     * [transaction] must return only after commit, or rethrow its block's abort after rollback.
+     * A different transaction failure after the block has started leaves the outcome unknown.
      */
     suspend fun <T> withTransaction(
         transaction: suspend (suspend () -> T) -> T,
         block: suspend () -> T
     ): T {
-        var bodyCompleted = false
         var committed = false
         var bodyEntered = false
-        var bodyFailure: Exception? = null
+        var bodyAbort: Exception? = null
         try {
             return withWrite {
                 val generation = SessionManager.requireActiveSession()
@@ -52,10 +65,11 @@ internal object DatabaseWriteGate {
                         withContext(TransactionOwnership()) {
                             bodyEntered = true
                             try {
-                                SessionManager.withActiveSession { block() }.also { bodyCompleted = true }
+                                SessionManager.withActiveSession { block() }
                             } catch (e: Exception) {
-                                bodyFailure = e
-                                throw e
+                                val abort = if (e is CancellationException) BodyCancellation(e) else BodyFailure(e)
+                                bodyAbort = abort
+                                throw abort
                             }
                         }
                     }
@@ -70,9 +84,8 @@ internal object DatabaseWriteGate {
         } catch (e: DatabaseWriteOutcomeException) {
             throw e
         } catch (e: Exception) {
-            if (committed || bodyCompleted ||
-                bodyEntered && (e !== bodyFailure || e.suppressed.isNotEmpty())
-            ) throw DatabaseWriteOutcomeException(committed, e)
+            if (!committed && e is BodyAbort && e === bodyAbort && e.suppressed.isEmpty()) throw e.original
+            if (committed || bodyEntered) throw DatabaseWriteOutcomeException(committed, e)
             throw e
         }
     }
