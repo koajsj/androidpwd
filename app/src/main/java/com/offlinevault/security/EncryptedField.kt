@@ -7,14 +7,19 @@ package com.offlinevault.security
  * through AES-GCM AAD, preventing valid ciphertext from being moved between fields or records.
  */
 object EncryptedField {
+    internal fun credentialContext(id: String, field: String): String = "credential:$id:$field"
+
+    internal fun folderNameContext(vaultId: String, folderId: String): String =
+        "folder-name:${vaultId.length}:$vaultId:${folderId.length}:$folderId"
+
     /** Length-prefix IDs so imported identifiers cannot create an ambiguous AAD context. */
     fun customFieldsContext(credentialId: String, vaultId: String): String =
         "credential-custom:${vaultId.length}:$vaultId:${credentialId.length}:$credentialId"
     private const val PREFIX_V1 = "enc:v1:"
     private const val PREFIX_V2 = "enc:v2:"
-    // Password-history rows used to reuse the live credential envelope. v3 gives every history
-    // row its own authenticated context while retaining a distinguishable legacy fallback.
+    // History evolved from live credential ciphertext, to per-row v3, to vault-scoped v4.
     private const val PREFIX_V3_HISTORY = "enc:v3:"
+    private const val PREFIX_V4_HISTORY = "enc:v4:"
     private const val AAD_DOMAIN = "offline-vault-field:"
 
     fun isContextBound(value: String): Boolean = value.startsWith(PREFIX_V2)
@@ -80,35 +85,40 @@ object EncryptedField {
 
     /**
      * Password history is a separate record from the current credential. Keep its envelope
-     * versioned so older history values, which reused the credential-password context, remain
-     * readable only long enough to be migrated after a successful unlock.
+     * versioned so older envelopes can still be authenticated without rewriting existing v3 rows.
      */
-    fun encryptHistorySecret(value: String, credentialId: String, historyId: String): String =
-        PREFIX_V3_HISTORY + CryptoManager.encryptString(
+    fun encryptHistorySecret(value: String, vaultId: String, credentialId: String, historyId: String): String =
+        PREFIX_V4_HISTORY + CryptoManager.encryptString(
             SessionManager.requireKey(),
             value,
-            aad(historyContext(credentialId, historyId))
+            aad(historyContext(vaultId, credentialId, historyId))
         )
 
-    fun decryptHistorySecret(value: String, credentialId: String, historyId: String): String =
-        if (value.startsWith(PREFIX_V3_HISTORY)) {
+    fun decryptHistorySecret(value: String, vaultId: String, credentialId: String, historyId: String): String = when {
+        value.startsWith(PREFIX_V4_HISTORY) ->
+            CryptoManager.decryptString(
+                SessionManager.requireKey(),
+                value.removePrefix(PREFIX_V4_HISTORY),
+                aad(historyContext(vaultId, credentialId, historyId))
+            )
+        value.startsWith(PREFIX_V3_HISTORY) ->
             CryptoManager.decryptString(
                 SessionManager.requireKey(),
                 value.removePrefix(PREFIX_V3_HISTORY),
-                aad(historyContext(credentialId, historyId))
+                aad(legacyHistoryContext(credentialId, historyId))
             )
-        } else {
-            // v1/v2 history copied the live credential's password envelope. Do not use this
-            // fallback for v3: a v3 row must authenticate against its own immutable history id.
+        // Legacy values copied the live credential ciphertext. A failed v3/v4 tag never falls back.
+        else ->
             decryptSecret(value, "credential:$credentialId:password")
-        }
+    }
 
-    fun migrateHistorySecret(value: String, credentialId: String, historyId: String): String =
-        if (value.startsWith(PREFIX_V3_HISTORY)) value else
-            encryptHistorySecret(
-                decryptHistorySecret(value, credentialId, historyId),
-                credentialId,
-                historyId
+    /** Retain the pre-existing v1/v2 migration; never rewrite already-bound history on unlock. */
+    fun migrateLegacyHistorySecret(value: String, credentialId: String, historyId: String): String =
+        if (value.startsWith(PREFIX_V3_HISTORY) || value.startsWith(PREFIX_V4_HISTORY)) value else
+            PREFIX_V3_HISTORY + CryptoManager.encryptString(
+                SessionManager.requireKey(),
+                decryptSecret(value, "credential:$credentialId:password"),
+                aad(legacyHistoryContext(credentialId, historyId))
             )
 
     private fun aad(context: String): String {
@@ -117,11 +127,11 @@ object EncryptedField {
         return AAD_DOMAIN + context
     }
 
-    private fun historyContext(credentialId: String, historyId: String): String {
-        require(credentialId.isNotBlank()) { "Credential id is required" }
-        require(historyId.isNotBlank()) { "History id is required" }
-        return "history:$historyId:credential:$credentialId:password"
-    }
+    private fun historyContext(vaultId: String, credentialId: String, historyId: String): String =
+        "history-v4:${vaultId.length}:$vaultId:${credentialId.length}:$credentialId:${historyId.length}:$historyId"
+
+    private fun legacyHistoryContext(credentialId: String, historyId: String): String =
+        "history:$historyId:credential:$credentialId:password"
 }
 
 class VaultDataCorruptionException(message: String, cause: Throwable? = null) :

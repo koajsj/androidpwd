@@ -1,0 +1,31 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="autofill_diag_title">自动填充诊断</string>
+    <string name="autofill_diag_privacy">开启后，在其他应用尝试填充或保存，再返回这里查看。仅在当前进程内保留结果类型，不记录目标、账号或密码。</string>
+    <string name="autofill_diag_start">开启诊断</string>
+    <string name="autofill_diag_stop">关闭并清除</string>
+    <string name="autofill_diag_clear">清除结果</string>
+    <string name="autofill_diag_not_observed">尚未观察到结果</string>
+    <string name="autofill_diag_latest_fill">填充请求：%1$s</string>
+    <string name="autofill_diag_latest_picker">账号选择器：%1$s</string>
+    <string name="autofill_diag_latest_save">保存请求：%1$s</string>
+    <string name="autofill_diag_no_structure">系统未提供表单结构</string>
+    <string name="autofill_diag_form_rejected">未能确认表单或目标</string>
+    <string name="autofill_diag_no_fields">未识别到可填充的字段</string>
+    <string name="autofill_diag_locked">密码库已锁定，未提供账号选择器</string>
+    <string name="autofill_diag_picker_prepared">已准备账号选择器，是否展示由系统决定</string>
+    <string name="autofill_diag_response_failed">未能生成系统填充响应</string>
+    <string name="autofill_diag_exact_available">找到可用的精确匹配</string>
+    <string name="autofill_diag_multiple">找到多个精确匹配，请确认要填充的账号</string>
+    <string name="autofill_diag_no_exact_result">未找到可用的精确匹配</string>
+    <string name="autofill_diag_read_failed">未能读取候选账号</string>
+    <string name="autofill_diag_form_changed">表单与原保存请求不一致</string>
+    <string name="autofill_diag_duplicate">已处理此保存请求</string>
+    <string name="autofill_diag_staging_failed">未能安全暂存请求</string>
+    <string name="autofill_diag_staged">已暂存；此结果不代表已写入密码库</string>
+    <string name="autofill_diag_saved">已保存到所选密码库</string>
+    <string name="autofill_diag_commit_unknown">提交结果未确认，请先在库内核对</string>
+    <string name="autofill_diag_review_needs_action">未完成保存，请查看确认界面的提示</string>
+    <string name="autofill_diag_unavailable">已无法使用本次暂存</string>
+    <string name="autofill_diag_discarded">已放弃本次暂存</string>
+</resources>

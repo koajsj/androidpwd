@@ -2,11 +2,13 @@ package com.offlinevault.viewmodel
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.offlinevault.data.repository.CredentialEditConflictException
+import com.offlinevault.data.repository.CredentialEditRevision
 import com.offlinevault.data.repository.PasswordRepository
 import com.offlinevault.data.repository.DatabaseWriteOutcomeException
 import java.util.concurrent.atomic.AtomicBoolean
 import com.offlinevault.data.repository.VaultRepository
-import com.offlinevault.data.model.TagCodec
+import com.offlinevault.data.model.CredentialLimitException
 import com.offlinevault.data.model.CustomField
 import com.offlinevault.data.model.CustomFieldCodec
 import com.offlinevault.security.SessionManager
@@ -32,7 +34,8 @@ data class EditFormState(
     val tags: String = "",
     val note: String = "",
     val isEditing: Boolean = false,
-    val customFields: List<CustomField> = emptyList()
+    val customFields: List<CustomField> = emptyList(),
+    val destinationFolderId: String? = null
 )
 
 class PasswordEditViewModel(
@@ -56,17 +59,21 @@ class PasswordEditViewModel(
     private val _isReady = MutableStateFlow(false)
     val isReady: StateFlow<Boolean> = _isReady.asStateFlow()
 
-    private var loadedKey: String? = null
+    private var loadedKey: Triple<String, String?, String?>? = null
+    private var loadedGeneration: Long? = null
+    private var editRevision: CredentialEditRevision? = null
     private var loadJob: Job? = null
     private var saveJob: Job? = null
 
     init {
         viewModelScope.launch {
-            SessionManager.unlocked.collect { unlocked ->
-                if (!unlocked) {
+            SessionManager.activeGeneration.collect { generation ->
+                if (loadedGeneration != null && generation != loadedGeneration) {
                     loadJob?.cancel()
                     saveJob?.cancel()
                     loadedKey = null
+                    loadedGeneration = null
+                    editRevision = null
                     _isReady.value = false
                     setInitialForm(EditFormState())
                     _errorMessage.value = null
@@ -77,25 +84,32 @@ class PasswordEditViewModel(
     }
 
     /** Loads either a new (vaultId set) or existing (passwordId set) form exactly once per target. */
-    fun initialize(vaultId: String, passwordId: String?) {
-        val key = "$vaultId|$passwordId"
-        if (loadedKey == key) return
+    fun initialize(vaultId: String, passwordId: String?, folderId: String?, generation: Long) {
+        if (SessionManager.activeGeneration.value != generation) return
+        val key = Triple(vaultId, passwordId, folderId)
+        if (loadedKey == key && loadedGeneration == generation) return
         loadedKey = key
+        loadedGeneration = generation
+        editRevision = null
         loadJob?.cancel()
         _isReady.value = false
-        setInitialForm(EditFormState(vaultId = vaultId, id = passwordId, isEditing = passwordId != null))
+        setInitialForm(EditFormState(vaultId = vaultId, id = passwordId, isEditing = passwordId != null,
+            destinationFolderId = folderId.takeIf { passwordId == null }))
         _errorMessage.value = null
 
         if (passwordId == null) {
-            _isReady.value = SessionManager.isUnlocked
+            _isReady.value = true
         } else {
             loadJob = viewModelScope.launch {
                 try {
-                    val generation = SessionManager.requireActiveSession()
-                    val item = withContext(Dispatchers.Default) { passwordRepository.getDecrypted(passwordId) }
-                    if (loadedKey != key) return@launch
-                    if (item != null) {
-                        SessionManager.withActiveSessionNow(generation) {
+                    val snapshot = withContext(Dispatchers.Default) {
+                        passwordRepository.loadForEdit(passwordId, generation)
+                    }
+                    if (loadedKey != key || loadedGeneration != generation) return@launch
+                    SessionManager.withActiveSessionNow(generation) {
+                        if (snapshot != null) {
+                            val item = snapshot.item
+                            editRevision = snapshot.revision
                             setInitialForm(EditFormState(
                                 id = item.id,
                                 vaultId = item.vaultId,
@@ -109,12 +123,14 @@ class PasswordEditViewModel(
                                 customFields = item.customFields
                             ))
                             _isReady.value = true
+                        } else {
+                            _errorMessage.value = "未找到这条密码"
                         }
-                    } else {
-                        _errorMessage.value = "未找到这条密码"
                     }
                 } catch (e: CancellationException) {
                     throw e
+                } catch (_: com.offlinevault.security.VaultLockedException) {
+                    // The old session no longer owns this form.
                 } catch (_: Exception) {
                     _errorMessage.value = "无法读取这条密码"
                 }
@@ -123,7 +139,7 @@ class PasswordEditViewModel(
     }
 
     fun update(transform: (EditFormState) -> EditFormState) {
-        if (!_isReady.value || _isSaving.value || !SessionManager.isUnlocked) return
+        if (!_isReady.value || _isSaving.value || loadedGeneration != SessionManager.activeGeneration.value) return
         _form.value = transform(_form.value)
     }
 
@@ -131,11 +147,13 @@ class PasswordEditViewModel(
 
     fun save(onResult: (Boolean, String?) -> Unit) {
         if (saveJob?.isActive == true) return
+        val generation = loadedGeneration ?: return
         if (!_isReady.value) {
             onResult(false, "密码尚未加载，请返回后重试")
             return
         }
         val f = _form.value
+        val revision = editRevision
         try { CustomFieldCodec.validate(f.customFields) } catch (_: Exception) {
             onResult(false, "请检查安全字段名称、长度和 TOTP 配置")
             return
@@ -146,11 +164,10 @@ class PasswordEditViewModel(
         }
         saveJob = viewModelScope.launch {
             _isSaving.value = true
-            val generation = SessionManager.sessionGeneration
             val committed = AtomicBoolean(false)
             try {
                 SessionManager.requireActiveSession(generation)
-                val tags = TagCodec.normalize(f.tags.lines())
+                val tags = f.tags.lines()
                 withContext(Dispatchers.Default) {
                     SessionManager.requireActiveSession(generation)
                     passwordRepository.save(
@@ -162,7 +179,10 @@ class PasswordEditViewModel(
                         url = f.url,
                         tags = tags,
                         note = f.note,
-                        customFields = f.customFields
+                        customFields = f.customFields,
+                        destinationFolderId = f.destinationFolderId,
+                        editRevision = revision,
+                        generation = generation
                     )
                     // Survives prompt cancellation while dispatching the result back to Main.
                     committed.set(true)
@@ -194,6 +214,15 @@ class PasswordEditViewModel(
                 }
             } catch (_: com.offlinevault.security.VaultLockedException) {
                 // Never deliver a late result into a subsequent authentication session.
+            } catch (_: CredentialEditConflictException) {
+                if (SessionManager.activeGeneration.value == generation) {
+                    _isReady.value = false
+                    onResult(false, "此记录已在别处更改或移除。本次未保存，请返回后重新打开。")
+                }
+            } catch (_: CredentialLimitException) {
+                if (SessionManager.activeGeneration.value == generation) {
+                    onResult(false, "有字段过长或标签过多，无法安全备份。请缩短后再保存。")
+                }
             } catch (_: Exception) {
                 onResult(false, "保存失败，请重新解锁后重试")
             } finally {

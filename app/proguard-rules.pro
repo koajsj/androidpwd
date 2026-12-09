@@ -5,7 +5,9 @@
 
 # Keep model classes used for JSON (Gson) serialization
 -keep class com.offlinevault.data.backup.BackupVault { *; }
+-keep class com.offlinevault.data.backup.BackupFolder { *; }
 -keep class com.offlinevault.data.backup.BackupItem { *; }
+-keep class com.offlinevault.data.backup.BackupPasswordVersion { *; }
 -keep class com.offlinevault.data.backup.BackupData { *; }
 -keep class com.offlinevault.data.backup.EncryptedBackup { *; }
 -keep class com.offlinevault.data.model.CustomField { *; }

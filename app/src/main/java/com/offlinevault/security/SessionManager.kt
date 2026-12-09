@@ -5,6 +5,7 @@ import kotlinx.coroutines.flow.StateFlow
 import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.locks.ReentrantLock
 import javax.crypto.SecretKey
+import kotlin.concurrent.withLock
 
 /**
  * Holds the in-memory unlocked state of the app. The Data Encryption Key (DEK) only ever lives
@@ -137,12 +138,20 @@ object SessionManager {
         }
     }
 
+    /** Publishes only short in-memory actions, including Autofill captures approved while locked. */
+    internal fun runForGeneration(expectedGeneration: Long, action: () -> Unit): Boolean =
+        sessionLock.withLock {
+            if (sessionGeneration != expectedGeneration) return@withLock false
+            action()
+            true
+        }
+
     /**
      * Pins key disposal until the operation exits, but never delays revocation. A database
      * transaction must put this gate inside its transaction so invalidation rolls it back.
      */
-    suspend fun <T> withActiveSession(block: suspend () -> T): T {
-        return withPinnedSession(validateResult = true) { block() }
+    suspend fun <T> withActiveSession(expectedGeneration: Long? = null, block: suspend () -> T): T {
+        return withPinnedSession(validateResult = true, expectedGeneration = expectedGeneration) { block() }
     }
 
     /**

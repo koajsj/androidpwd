@@ -33,6 +33,7 @@ import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -43,6 +44,9 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.Lifecycle
+import com.offlinevault.data.model.CustomField
+import com.offlinevault.data.model.CustomFieldCodec
+import com.offlinevault.data.model.CustomFieldType
 import com.offlinevault.security.PasswordStrengthChecker
 import com.offlinevault.ui.components.PasswordGeneratorSheet
 import com.offlinevault.ui.components.PasswordVisualField
@@ -51,6 +55,8 @@ import com.offlinevault.ui.components.SectionCard
 import com.offlinevault.ui.components.SectionHeading
 import com.offlinevault.ui.components.CustomFieldEditor
 import com.offlinevault.ui.components.StrengthMeter
+import com.offlinevault.ui.components.TotpImageAddResult
+import com.offlinevault.ui.components.TotpImageImport
 import com.offlinevault.ui.components.VaultTextField
 import com.offlinevault.viewmodel.PasswordEditViewModel
 import kotlinx.coroutines.launch
@@ -59,12 +65,16 @@ import kotlinx.coroutines.launch
 @Composable
 fun PasswordEditScreen(
     viewModel: PasswordEditViewModel,
+    sessionGeneration: Long,
     vaultId: String,
     passwordId: String?,
     onDone: () -> Unit,
-    onBack: () -> Unit
+    onBack: () -> Unit,
+    initialFolderId: String? = null
 ) {
-    LaunchedEffect(vaultId, passwordId) { viewModel.initialize(vaultId, passwordId) }
+    LaunchedEffect(vaultId, passwordId, initialFolderId, sessionGeneration) {
+        viewModel.initialize(vaultId, passwordId, initialFolderId, sessionGeneration)
+    }
     val form by viewModel.form.collectAsStateWithLifecycle()
     val errorMessage by viewModel.errorMessage.collectAsStateWithLifecycle()
     val isSaving by viewModel.isSaving.collectAsStateWithLifecycle()
@@ -188,6 +198,35 @@ fun PasswordEditScreen(
             Spacer(Modifier.height(24.dp))
             CustomFieldEditor(form.customFields, editable) { fields ->
                 viewModel.update { it.copy(customFields = fields) }
+            }
+            key(vaultId, passwordId) {
+                TotpImageImport(editable && form.customFields.size < CustomFieldCodec.MAX_FIELDS) { proposal ->
+                    var result = TotpImageAddResult.Unavailable
+                    viewModel.update { current ->
+                        when {
+                            current.customFields.size >= CustomFieldCodec.MAX_FIELDS -> current
+                            current.customFields.any {
+                                it.type == CustomFieldType.TOTP && proposal.conflictsWith(it.value)
+                            } -> {
+                                result = TotpImageAddResult.Duplicate
+                                current
+                            }
+                            else -> {
+                                val label = listOfNotNull(proposal.issuer, proposal.account).joinToString(" · ")
+                                var end = minOf(label.length, CustomFieldCodec.MAX_LABEL_LENGTH)
+                                if (end < label.length && label[end - 1].isHighSurrogate()) end--
+                                val field = CustomField(
+                                    label = label.substring(0, end),
+                                    value = proposal.fieldValue,
+                                    type = CustomFieldType.TOTP
+                                )
+                                result = TotpImageAddResult.Added
+                                current.copy(customFields = current.customFields + field)
+                            }
+                        }
+                    }
+                    result
+                }
             }
             Spacer(Modifier.height(24.dp))
             PrimaryButton(

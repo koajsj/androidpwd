@@ -8,7 +8,7 @@ import java.util.UUID
 
 /**
  * A previous password value for a credential, kept so a mistaken password change can be undone.
- * The value is stored as AES-256-GCM ciphertext (the same envelope as the live credential). Rows
+ * The value is stored as AES-256-GCM ciphertext authenticated to its vault, parent and row. Rows
  * cascade-delete with their parent credential, so emptying the recycle bin also clears its history.
  */
 @Entity(

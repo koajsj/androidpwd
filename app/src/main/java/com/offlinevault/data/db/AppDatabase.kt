@@ -7,20 +7,23 @@ import androidx.room.RoomDatabase
 import androidx.room.migration.Migration
 import androidx.sqlite.db.SupportSQLiteDatabase
 import com.offlinevault.data.dao.PasswordDao
+import com.offlinevault.data.dao.FolderDao
 import com.offlinevault.data.dao.VaultDao
 import com.offlinevault.data.model.PasswordEntity
+import com.offlinevault.data.model.FolderEntity
 import com.offlinevault.data.model.PasswordHistoryEntity
 import com.offlinevault.data.model.VaultEntity
 
 @Database(
-    entities = [VaultEntity::class, PasswordEntity::class, PasswordHistoryEntity::class],
-    version = 6,
+    entities = [VaultEntity::class, FolderEntity::class, PasswordEntity::class, PasswordHistoryEntity::class],
+    version = 7,
     exportSchema = true
 )
 abstract class AppDatabase : RoomDatabase() {
 
     abstract fun vaultDao(): VaultDao
     abstract fun passwordDao(): PasswordDao
+    abstract fun folderDao(): FolderDao
 
     companion object {
         /** v2 encrypts metadata in place after unlock; the SQL shape itself is unchanged. */
@@ -69,6 +72,23 @@ abstract class AppDatabase : RoomDatabase() {
             }
         }
 
+        /** Keep all ciphertext, including history and trash. A legacy item starts unfiled. */
+        internal val MIGRATION_6_7 = object : Migration(6, 7) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS folders (" +
+                        "id TEXT NOT NULL PRIMARY KEY, vaultId TEXT NOT NULL, encryptedName TEXT NOT NULL, " +
+                        "FOREIGN KEY(vaultId) REFERENCES vaults(id) ON UPDATE NO ACTION ON DELETE CASCADE)"
+                )
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_folders_vaultId ON folders(vaultId)")
+                db.execSQL(
+                    "ALTER TABLE passwords ADD COLUMN folderId TEXT " +
+                        "REFERENCES folders(id) ON UPDATE NO ACTION ON DELETE SET NULL"
+                )
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_passwords_folderId ON passwords(folderId)")
+            }
+        }
+
         @Volatile
         private var INSTANCE: AppDatabase? = null
 
@@ -91,6 +111,6 @@ abstract class AppDatabase : RoomDatabase() {
                 // Data-safety policy: every schema bump MUST ship a Migration here. Do NOT add
                 // fallbackToDestructiveMigration() — a missing migration should fail loudly,
                 // never silently wipe the encrypted vault.
-                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6)
+                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7)
     }
 }

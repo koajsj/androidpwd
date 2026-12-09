@@ -86,6 +86,7 @@ android {
     // Make the exported Room schemas available to instrumented migration tests.
     sourceSets {
         getByName("androidTest").assets.directories.add("$projectDir/schemas")
+        getByName("main").assets.directories.add("$rootDir/LICENSES")
     }
 }
 
@@ -127,6 +128,9 @@ dependencies {
 
     // JSON for backup/import-export
     implementation("com.google.code.gson:gson:2.10.1")
+
+    // Offline QR decoder only: Apache-2.0, no runtime transitive dependencies.
+    implementation("com.google.zxing:core:3.5.4")
 
     // Unit tests (local JVM)
     testImplementation("junit:junit:4.13.2")

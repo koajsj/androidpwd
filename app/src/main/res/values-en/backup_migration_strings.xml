@@ -1,0 +1,32 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="backup_preflight_authenticated">Backup authenticated · File version %1$d · %2$d vaults</string>
+    <string name="backup_vaults_created">Restored %1$d new vaults.</string>
+    <string name="backup_preflight_contents">Valid entries contain %1$d password versions, %2$d TOTP setups, and %3$d custom fields (including TOTP)</string>
+    <string name="backup_file_verified">Encrypted backup saved and read back successfully. Keep the backup and its password safe.</string>
+    <string name="backup_file_unverified">The file was written, but its contents could not be verified. Preview it from the import screen before relying on it.</string>
+    <string name="backup_migration_title">Offline device transfer</string>
+    <string name="backup_migration_subtitle">Move your vaults between devices with an encrypted backup</string>
+    <string name="backup_migration_steps">1. On the old device, create an encrypted backup at a trusted local destination. Keep its password separately.\n\n2. Transfer the file to the new device over USB or another trusted offline method. Avoid plaintext CSV and public sharing.\n\n3. Set up and unlock the vault on the new device. Choose the backup, enter its password, and review the version and conflicts before importing.\n\n4. Check important entries, password history, and TOTP against the old device. Keep the original data and backup until the new device is ready.</string>
+    <string name="backup_migration_source">Old device: create encrypted backup</string>
+    <string name="backup_migration_target">New device: select encrypted backup</string>
+    <string name="backup_migration_paste_backup">New device: paste encrypted backup</string>
+    <string name="backup_migration_encrypted_only">Device transfer accepts encrypted backups only. Use regular import for CSV.</string>
+    <string name="backup_migration_review">Review the transfer</string>
+    <string name="backup_migration_review_hint">Check vaults, folders, important entries, password history, and TOTP on this device. Import counts do not prove a complete recovery. Keep the old data and backup until you finish checking.</string>
+    <string name="backup_migration_close">Close</string>
+    <string name="backup_import_review">Review import results</string>
+    <string name="backup_import_review_hint">Check the entries in the destination vault, clearing filters if needed. Do not import saved entries again. You can reopen this review from any import option. Restarting keeps imports paused. Confirming only closes the review and does not retry the import. Select the same file again only after verifying nothing was saved.</string>
+    <string name="backup_import_review_confirm">I’ve reviewed it</string>
+    <string name="backup_import_review_failed">Could not save the review. Tap “I’ve reviewed it” again or reopen the review from an import option.</string>
+    <string name="backup_import_skip_hint">Compares the content provided by the file within each vault, including notes and TOTP entries without a website. Entries with different content are kept.</string>
+    <string name="backup_import_skip_summary">Estimated: add %1$d entries and skip %2$d duplicates.</string>
+    <string name="backup_import_overwrite_summary">Replaces only a uniquely matched account in its destination vault. Adds unmatched entries and skips ambiguous matches. Entries whose original vault cannot be found never replace existing entries.</string>
+    <string name="backup_import_review_unavailable">Could not read the previous import review status. Import is paused. Try again.</string>
+    <string name="backup_import_preview_in_progress">An import is in progress. Please wait.</string>
+    <string name="backup_import_file_manager">Use a file manager</string>
+    <string name="backup_import_picker_unavailable">No app could open the file picker. You can paste the import contents instead.</string>
+    <string name="backup_import_picker_no_file">No readable file was returned. Use a file manager to select it from Downloads, or paste the import contents.</string>
+    <string name="backup_import_file_unreadable">The file could not be read or exceeds 10 MB. Select a local file again, use a file manager, or paste the import contents.</string>
+    <string name="backup_import_locked">The vault is locked. Unlock it before importing again.</string>
+</resources>

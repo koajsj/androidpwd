@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="backup_export_password_title">Backup password</string>
+    <string name="backup_export_password_hint">Encrypted JSON includes password history. Choose a backup password of at least %1$d characters. You will need it to restore this backup.</string>
+    <string name="backup_restore_title">Restore backup</string>
+    <string name="backup_restore_password_hint">Enter the password chosen when this backup was created.</string>
+    <string name="backup_full_csv_hint">Includes notes, tags, and secure fields. Choose encrypted JSON to keep folders and password history.</string>
+    <string name="backup_continue">Continue</string>
+    <string name="backup_cancel">Cancel</string>
+</resources>

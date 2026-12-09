@@ -6,6 +6,7 @@ import com.offlinevault.data.backup.BackupManager
 import com.offlinevault.data.backup.ImportConflictStrategy
 import com.offlinevault.data.backup.ImportPreview
 import com.offlinevault.data.backup.ImportResult
+import com.offlinevault.data.backup.UnsupportedBackupVersionException
 import com.offlinevault.data.model.VaultEntity
 import com.offlinevault.data.preferences.SecurityPreferences
 import com.offlinevault.data.repository.VaultRepository
@@ -24,7 +25,6 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.Job
-import java.util.concurrent.atomic.AtomicBoolean
 import javax.crypto.Cipher
 
 class SettingsViewModel(
@@ -36,6 +36,7 @@ class SettingsViewModel(
 
     private var changeMasterJob: Job? = null
     private var importJob: Job? = null
+    internal val isImporting: Boolean get() = importJob?.isActive == true
     private var verifyMasterJob: Job? = null
     private var changeMnemonicJob: Job? = null
     private var disableMnemonicJob: Job? = null
@@ -86,29 +87,31 @@ class SettingsViewModel(
                 if (error is CancellationException) throw error
                 emit(emptyList())
             }
-            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000, replayExpirationMillis = 0), emptyList())
 
     // ---- Settings toggles --------------------------------------------------
 
-    fun setAutoLockSeconds(value: Int, onResult: (Boolean) -> Unit = {}) = viewModelScope.launch {
-        onResult(runAction { prefs.setAutoLockSeconds(value) })
-    }
+    fun setAutoLockSeconds(value: Int, generation: Long, onResult: (Boolean) -> Unit = {}) =
+        updateSecuritySetting(generation, onResult) { prefs.setAutoLockSeconds(value, generation) }
 
-    fun setScreenshotBlocked(value: Boolean, onResult: (Boolean) -> Unit = {}) = viewModelScope.launch {
-        onResult(runAction { prefs.setScreenshotBlocked(value) })
-    }
+    fun setScreenshotBlocked(value: Boolean, generation: Long, onResult: (Boolean) -> Unit = {}) =
+        updateSecuritySetting(generation, onResult) { prefs.setScreenshotBlocked(value, generation) }
 
-    fun setLockOnScreenOff(value: Boolean, onResult: (Boolean) -> Unit = {}) = viewModelScope.launch {
-        onResult(runAction { prefs.setLockOnScreenOff(value) })
-    }
+    fun setLockOnScreenOff(value: Boolean, generation: Long, onResult: (Boolean) -> Unit = {}) =
+        updateSecuritySetting(generation, onResult) { prefs.setLockOnScreenOff(value, generation) }
 
     fun setHealthCheckEnabled(value: Boolean, onResult: (Boolean) -> Unit = {}) = viewModelScope.launch {
         onResult(runAction { prefs.setHealthCheckEnabled(value) })
     }
 
-    fun setClipboardSeconds(value: Int, onResult: (Boolean) -> Unit = {}) = viewModelScope.launch {
-        onResult(runAction { prefs.setClipboardClearSeconds(value) })
-    }
+    fun setClipboardSeconds(value: Int, generation: Long, onResult: (Boolean) -> Unit = {}) =
+        updateSecuritySetting(generation, onResult) { prefs.setClipboardClearSeconds(value, generation) }
+
+    private fun updateSecuritySetting(generation: Long, onResult: (Boolean) -> Unit, write: suspend () -> Unit) =
+        viewModelScope.launch {
+            val updated = runAction(write)
+            publishForSession(generation, { onResult(updated) }, {})
+        }
 
     // ---- Master password / recovery ---------------------------------------
 
@@ -246,13 +249,12 @@ class SettingsViewModel(
         }
     }
 
-    fun buildEncryptedJsonBackup(password: String, onResult: (ExportPayload) -> Unit) {
-        val generation = SessionManager.sessionGeneration
+    fun buildEncryptedJsonBackup(password: String, generation: Long, onResult: (ExportPayload) -> Unit) {
         viewModelScope.launch {
             val result = try {
                 ExportPayload(
                     content = withContext(Dispatchers.Default) {
-                        backupManager.buildEncryptedJsonBackup(password)
+                        backupManager.buildEncryptedJsonBackup(password, generation)
                     },
                     validated = true
                 )
@@ -267,17 +269,18 @@ class SettingsViewModel(
         }
     }
 
-    fun previewJsonImport(content: String, password: String, onResult: (ImportPreviewPayload) -> Unit) {
-        val generation = SessionManager.sessionGeneration
+    fun previewJsonImport(content: String, password: String, generation: Long, onResult: (ImportPreviewPayload) -> Unit) {
         viewModelScope.launch {
             val result = try {
                 ImportPreviewPayload(
                     preview = withContext(Dispatchers.Default) {
-                        backupManager.previewJsonBackup(content, password)
+                        backupManager.previewJsonBackup(content, password, generation)
                     }
                 )
             } catch (e: CancellationException) {
                 throw e
+            } catch (e: UnsupportedBackupVersionException) {
+                ImportPreviewPayload(errorMessage = e.message)
             } catch (_: Exception) {
                 ImportPreviewPayload(errorMessage = "无法预览备份：密码错误、格式无效或文件已损坏")
             }
@@ -287,13 +290,12 @@ class SettingsViewModel(
         }
     }
 
-    fun previewCsvImport(content: String, vaultId: String, onResult: (ImportPreviewPayload) -> Unit) {
-        val generation = SessionManager.sessionGeneration
+    fun previewCsvImport(content: String, vaultId: String, generation: Long, onResult: (ImportPreviewPayload) -> Unit) {
         viewModelScope.launch {
             val result = try {
                 ImportPreviewPayload(
                     preview = withContext(Dispatchers.Default) {
-                        backupManager.previewChromeCsv(content, vaultId)
+                        backupManager.previewChromeCsv(content, vaultId, generation)
                     }
                 )
             } catch (e: CancellationException) {
@@ -309,102 +311,72 @@ class SettingsViewModel(
         }
     }
 
-    fun buildCsv(vaultId: String, slim: Boolean, onResult: (ExportPayload) -> Unit) {
-        val generation = SessionManager.sessionGeneration
-        viewModelScope.launch {
-            val result = try {
-                ExportPayload(
-                    content = withContext(Dispatchers.Default) { backupManager.buildCsvForVault(vaultId, slim) }
-                )
-            } catch (e: CancellationException) {
-                throw e
-            } catch (_: Exception) {
-                ExportPayload(errorMessage = if (slim) "无法无损导出浏览器 CSV，请选择完整 CSV 或加密 JSON"
-                else "无法导出 CSV，请检查记录完整性和大小限制")
-            }
-            publishForSession(generation, { onResult(result) }) {
-                onResult(ExportPayload(errorMessage = "密码库已锁定，请重新解锁后导出"))
-            }
-        }
+    /** The caller owns CSV generation and writing in the same screen-scoped coroutine. */
+    suspend fun buildCsv(vaultId: String, slim: Boolean, generation: Long): ExportPayload = try {
+        ExportPayload(content = withContext(Dispatchers.Default) {
+            backupManager.buildCsvForVault(vaultId, slim, generation)
+        })
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: VaultLockedException) {
+        throw e
+    } catch (_: Exception) {
+        ExportPayload(errorMessage = if (slim) "无法无损导出浏览器 CSV，请选择完整 CSV 或加密 JSON"
+        else "无法导出 CSV，请检查记录完整性和大小限制")
     }
 
     fun importJson(
         content: String,
         password: String,
+        generation: Long,
         strategy: ImportConflictStrategy = ImportConflictStrategy.SKIP,
         onResult: (ImportResult) -> Unit
     ) {
-        if (importJob?.isActive == true) return
+        if (isImporting) return
         importJob = viewModelScope.launch {
-            val generation = SessionManager.sessionGeneration
-            val completed = AtomicBoolean(false)
             val result = try {
                 withContext(Dispatchers.Default) {
-                    backupManager.importJsonBackup(content, password, strategy, generation).also { completed.set(true) }
+                    backupManager.importJsonBackup(content, password, strategy, generation)
                 }
             } catch (e: CancellationException) {
-                // The acknowledgement can be lost at the dispatcher boundary; never replay.
-                backupManager.requireImportResultReview(generation)
-                publishForSession(generation, {
-                    onResult(ImportResult(0, 0, 0, listOf(if (completed.get())
-                        "导入已返回结果，请核对列表，不要重复导入" else "导入结果未确认，请核对列表，不要重复导入")))
-                }, {})
                 throw e
             } catch (e: DatabaseWriteOutcomeException) {
-                backupManager.requireImportResultReview(generation)
                 ImportResult(0, 0, 0, listOf(requireNotNull(e.message)))
             } catch (_: Exception) {
                 ImportResult(0, 0, 0, listOf("导入失败，请检查文件后重试"))
             }
-            try {
-                SessionManager.withActiveSessionNow(generation) {
-                    onResult(result)
-                    backupManager.acknowledgeImportResult(result)
-                }
-            } catch (_: VaultLockedException) {
-                // Suppress the result of a page belonging to an expired session.
-            }
+            publishForSession(generation, { onResult(result) }, {})
         }
     }
 
     fun importCsv(
         content: String,
         vaultId: String,
+        generation: Long,
         strategy: ImportConflictStrategy = ImportConflictStrategy.SKIP,
         onResult: (ImportResult) -> Unit
     ) {
-        if (importJob?.isActive == true) return
+        if (isImporting) return
         importJob = viewModelScope.launch {
-            val generation = SessionManager.sessionGeneration
-            val completed = AtomicBoolean(false)
             val result = try {
                 withContext(Dispatchers.Default) {
-                    backupManager.importChromeCsv(content, vaultId, strategy, generation).also { completed.set(true) }
+                    backupManager.importChromeCsv(content, vaultId, strategy, generation)
                 }
             } catch (e: CancellationException) {
-                // The acknowledgement can be lost at the dispatcher boundary; never replay.
-                backupManager.requireImportResultReview(generation)
-                publishForSession(generation, {
-                    onResult(ImportResult(0, 0, 0, listOf(if (completed.get())
-                        "导入已返回结果，请核对列表，不要重复导入" else "导入结果未确认，请核对列表，不要重复导入")))
-                }, {})
                 throw e
             } catch (e: DatabaseWriteOutcomeException) {
-                backupManager.requireImportResultReview(generation)
                 ImportResult(0, 0, 0, listOf(requireNotNull(e.message)))
             } catch (_: Exception) {
                 ImportResult(0, 0, 0, listOf("导入失败，请检查文件后重试"))
             }
-            try {
-                SessionManager.withActiveSessionNow(generation) {
-                    onResult(result)
-                    backupManager.acknowledgeImportResult(result)
-                }
-            } catch (_: VaultLockedException) {
-                // Suppress the result of a page belonging to an expired session.
-            }
+            publishForSession(generation, { onResult(result) }, {})
         }
     }
+
+    internal suspend fun pendingImportReview(generation: Long) = backupManager.pendingImportReview(generation)
+
+    internal suspend fun confirmImportReviewed(receipt: String, generation: Long) =
+        backupManager.confirmImportReviewed(receipt, generation)
 
     private fun publishForSession(generation: Long, publish: () -> Unit, onLocked: () -> Unit) {
         try {

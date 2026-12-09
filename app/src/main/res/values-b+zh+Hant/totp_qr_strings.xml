@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="totp_qr_import">從本機 QR Code 圖片加入 TOTP</string>
+    <string name="totp_qr_reading">正在讀取 QR Code…</string>
+    <string name="totp_qr_invalid">無法讀取一個有效的 TOTP QR Code。請選擇清晰且只含一個 QR Code 的本機圖片（最多 8 MB）。</string>
+    <string name="totp_qr_picker_unavailable">無法開啟本機圖片選擇器。你仍可手動填寫 TOTP 設定。</string>
+    <string name="totp_qr_confirm_title">確認加入驗證碼</string>
+    <string name="totp_qr_issuer">發行者：%1$s</string>
+    <string name="totp_qr_account">帳號：%1$s</string>
+    <string name="totp_qr_parameters">%1$s · %2$d 位 · 每 %3$d 秒更新</string>
+    <string name="totp_qr_confirm_hint">確認後先加入目前的編輯表單。儲存後，TOTP 會隨這筆密碼加密保存。</string>
+    <string name="totp_qr_add">加入表單</string>
+    <string name="totp_qr_cancel">取消</string>
+    <string name="totp_qr_added">已加入表單，請儲存這筆記錄。</string>
+    <string name="totp_qr_duplicate">這筆記錄已有相同的 TOTP 金鑰，或同一發行者的相同帳號。</string>
+    <string name="totp_qr_add_unavailable">目前無法加入驗證碼。請檢查記錄狀態及安全欄位數量。</string>
+</resources>

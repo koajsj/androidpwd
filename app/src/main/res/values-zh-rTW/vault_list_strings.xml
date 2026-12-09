@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="list_select_visible">全選目前結果</string>
+    <string name="list_actions">密碼庫操作</string>
+    <string name="list_open_health">安全中心</string>
+    <string name="list_open_totp">驗證碼</string>
+    <string name="list_lock_now">立即鎖定</string>
+    <string name="list_search_label">搜尋密碼</string>
+    <string name="list_recently_changed">最近 30 天修改</string>
+    <string name="list_clear_filters">清除搜尋和篩選</string>
+    <string name="trash_confirm_restore">確認復原</string>
+    <string name="trash_restore_selection">復原所選</string>
+    <string name="trash_restore_title">復原 %1$d 個項目？</string>
+    <string name="trash_restore_explanation">所選密碼將復原至各自原來的密碼庫。</string>
+    <string name="trash_restore_success">已復原 %1$d 個項目</string>
+    <string name="trash_restore_empty">沒有可以復原的項目</string>
+    <string name="trash_select">選取</string>
+</resources>

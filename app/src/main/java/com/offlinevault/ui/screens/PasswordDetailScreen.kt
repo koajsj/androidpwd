@@ -15,6 +15,8 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.wrapContentWidth
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -46,12 +48,14 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.Lifecycle
+import com.offlinevault.data.preferences.SecurityPreferences
 import com.offlinevault.security.PasswordStrengthChecker
 import com.offlinevault.security.SessionManager
 import com.offlinevault.security.VaultLockedException
@@ -78,6 +82,10 @@ fun PasswordDetailScreen(
     val error by viewModel.error.collectAsStateWithLifecycle()
     val historyCount by viewModel.historyCount.collectAsStateWithLifecycle()
     val history by viewModel.history.collectAsStateWithLifecycle()
+    val historyLoading by viewModel.historyLoading.collectAsStateWithLifecycle()
+    val historyReadFailed by viewModel.historyReadFailed.collectAsStateWithLifecycle()
+    val historyUpdating by viewModel.historyUpdating.collectAsStateWithLifecycle()
+    val historyKeep by viewModel.historyKeep.collectAsStateWithLifecycle()
 
     val context = LocalContext.current
     val generation = remember(passwordId) { SessionManager.sessionGeneration }
@@ -87,17 +95,27 @@ fun PasswordDetailScreen(
     var revealNote by remember(passwordId) { mutableStateOf(false) }
     var revealedHistoryId by remember(passwordId) { mutableStateOf<String?>(null) }
     var confirmDelete by remember { mutableStateOf(false) }
-    var showHistory by remember { mutableStateOf(false) }
+    var showHistory by remember(passwordId) { mutableStateOf(false) }
+    var showHistorySettings by remember(passwordId) { mutableStateOf(false) }
+    var restoreHistoryId by remember(passwordId) { mutableStateOf<String?>(null) }
+    var historyMessage by remember(passwordId) { mutableStateOf<String?>(null) }
 
-    DisposableEffect(Unit) {
+    fun closeHistory() {
+        showHistory = false
+        showHistorySettings = false
+        restoreHistoryId = null
+        revealedHistoryId = null
+        historyMessage = null
+        viewModel.clearHistory()
+    }
+
+    DisposableEffect(viewModel, passwordId) {
         onDispose { viewModel.clearHistory() }
     }
     LifecycleEventEffect(Lifecycle.Event.ON_STOP) {
         reveal = false
         revealNote = false
-        revealedHistoryId = null
-        showHistory = false
-        viewModel.clearHistory()
+        closeHistory()
     }
 
     fun toast(message: String) = scope.launch { snackbar.showSnackbar(message) }
@@ -282,30 +300,32 @@ fun PasswordDetailScreen(
                 CustomFieldDetails(current.customFields) { message -> toast(message) }
             }
 
-            if (historyCount > 0) {
-                Spacer(Modifier.height(12.dp))
-                SectionCard {
-                    Row(
-                        Modifier
-                            .fillMaxWidth()
-                            .clickable { revealedHistoryId = null; viewModel.loadHistory(); showHistory = true }
-                            .padding(vertical = 4.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Column(Modifier.weight(1f)) {
-                            Text("历史密码", style = MaterialTheme.typography.bodyLarge)
-                            Text(
-                                "保留最近 $historyCount 条曾用密码",
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
+            Spacer(Modifier.height(12.dp))
+            SectionCard {
+                Row(
+                    Modifier
+                        .fillMaxWidth()
+                        .clickable(enabled = !historyUpdating) {
+                            revealedHistoryId = null
+                            viewModel.loadHistory()
+                            showHistory = true
                         }
-                        Icon(
-                            Icons.AutoMirrored.Filled.KeyboardArrowRight,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant
+                        .padding(vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(Modifier.weight(1f)) {
+                        Text(stringResource(R.string.history_title), style = MaterialTheme.typography.bodyLarge)
+                        Text(
+                            stringResource(R.string.history_summary, historyCount),
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
+                    Icon(
+                        Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
                 }
             }
 
@@ -313,66 +333,173 @@ fun PasswordDetailScreen(
         }
     }
 
-    if (showHistory) {
+    if (showHistory && item != null) {
+        val restoreFailed = stringResource(R.string.history_restore_failed)
+        val restored = stringResource(R.string.history_restored)
+        val alreadyCurrent = stringResource(R.string.history_already_current)
+        val policyFailed = stringResource(R.string.history_policy_failed)
+        val askedId = restoreHistoryId
+        val historyTitle = stringResource(R.string.history_title)
+        val copied = stringResource(R.string.history_copied)
         AlertDialog(
-            onDismissRequest = { showHistory = false; revealedHistoryId = null; viewModel.clearHistory() },
-            title = { Text("历史密码") },
+            onDismissRequest = {
+                if (!historyUpdating) when {
+                    askedId != null -> restoreHistoryId = null
+                    showHistorySettings -> showHistorySettings = false
+                    else -> closeHistory()
+                }
+            },
+            title = {
+                Text(when {
+                    askedId != null -> stringResource(R.string.history_confirm_title)
+                    showHistorySettings -> stringResource(R.string.history_policy)
+                    else -> historyTitle
+                })
+            },
             text = {
-                if (history.isEmpty()) {
-                    Text("没有可显示的历史密码。", style = MaterialTheme.typography.bodyMedium)
-                } else {
-                    Column(
-                        Modifier
-                            .heightIn(max = 360.dp)
-                            .verticalScroll(rememberScrollState())
-                    ) {
-                        Text(
-                            "曾用密码默认隐藏，最新在前。点击条目可复制。",
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                        Spacer(Modifier.height(12.dp))
-                        history.forEach { entry ->
-                            Row(
-                                Modifier
-                                    .fillMaxWidth()
-                                    .clickable {
-                                        copySensitive("历史密码", entry.password, "已复制，后台清除可能延迟")
-                                    }
-                                    .padding(vertical = 10.dp),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Column(Modifier.weight(1f)) {
-                                    Text(
-                                        if (revealedHistoryId == entry.id) entry.password else "••••••••••••",
-                                        style = MaterialTheme.typography.titleMedium,
-                                        fontFamily = FontFamily.Monospace
-                                    )
-                                    Text(
-                                        "更换于 ${Formatters.relativeTime(entry.changedAt)}",
-                                        style = MaterialTheme.typography.labelMedium,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                                    )
-                                }
-                                IconButton(onClick = {
-                                    revealedHistoryId = if (revealedHistoryId == entry.id) null else entry.id
-                                }) {
-                                    Icon(if (revealedHistoryId == entry.id) ImageVector.vectorResource(R.drawable.ic_visibility_off) else ImageVector.vectorResource(R.drawable.ic_visibility),
-                                        contentDescription = if (revealedHistoryId == entry.id) "隐藏历史密码" else "显示历史密码")
-                                }
-                                Icon(
-                                    ImageVector.vectorResource(R.drawable.ic_content_copy),
-                                    contentDescription = "复制",
-                                    tint = MaterialTheme.colorScheme.primary
+                LazyColumn(Modifier.heightIn(max = 360.dp)) {
+                    when {
+                        askedId != null -> item {
+                            Text(stringResource(R.string.history_confirm_body))
+                        }
+                        showHistorySettings -> {
+                            item { Text(stringResource(R.string.history_policy_explanation)) }
+                            items(SecurityPreferences.PASSWORD_HISTORY_KEEP_OPTIONS) { limit ->
+                                androidx.compose.material3.FilterChip(
+                                    selected = limit == historyKeep,
+                                    onClick = {
+                                        historyMessage = null
+                                        viewModel.changeHistoryKeep(limit) { changed, _ ->
+                                            if (changed == true) showHistorySettings = false
+                                            else historyMessage = policyFailed
+                                        }
+                                    },
+                                    enabled = !historyUpdating,
+                                    label = { Text(stringResource(R.string.history_policy_count, limit)) }
                                 )
                             }
                         }
+                        else -> {
+                            item {
+                                TextButton(onClick = {
+                                    revealedHistoryId = null
+                                    historyMessage = null
+                                    showHistorySettings = true
+                                }, enabled = !historyUpdating) {
+                                    Text(
+                                        historyKeep?.let { stringResource(R.string.history_policy_current, it) }
+                                            ?: stringResource(R.string.history_policy)
+                                    )
+                                }
+                            }
+                            if (historyLoading) item { CircularProgressIndicator() }
+                            else if (historyReadFailed || history.size < historyCount) {
+                                item { Text(stringResource(R.string.history_read_failed)) }
+                            } else if (history.isEmpty()) item {
+                                Text(stringResource(R.string.history_empty))
+                            }
+                            items(history, key = { it.id }) { entry ->
+                                val visible = revealedHistoryId == entry.id
+                                Column(Modifier.fillMaxWidth().padding(vertical = 8.dp)) {
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        Column(Modifier.weight(1f)) {
+                                            Text(
+                                                if (visible) entry.password else "••••••••••••",
+                                                style = MaterialTheme.typography.titleMedium,
+                                                fontFamily = FontFamily.Monospace
+                                            )
+                                            Text(
+                                                android.text.format.DateUtils.formatDateTime(
+                                                    context, entry.changedAt,
+                                                    android.text.format.DateUtils.FORMAT_SHOW_DATE or
+                                                        android.text.format.DateUtils.FORMAT_SHOW_YEAR or
+                                                        android.text.format.DateUtils.FORMAT_SHOW_TIME
+                                                ),
+                                                style = MaterialTheme.typography.labelMedium,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                            )
+                                        }
+                                        IconButton(onClick = {
+                                            revealedHistoryId = if (visible) null else entry.id
+                                        }, enabled = !historyUpdating) {
+                                            Icon(
+                                                ImageVector.vectorResource(
+                                                    if (visible) R.drawable.ic_visibility_off else R.drawable.ic_visibility
+                                                ),
+                                                contentDescription = stringResource(
+                                                    if (visible) R.string.history_hide else R.string.history_reveal
+                                                )
+                                            )
+                                        }
+                                        IconButton(onClick = {
+                                            copySensitive(historyTitle, entry.password, copied)
+                                        }, enabled = !historyUpdating) {
+                                            Icon(
+                                                ImageVector.vectorResource(R.drawable.ic_content_copy),
+                                                contentDescription = stringResource(R.string.history_copy)
+                                            )
+                                        }
+                                    }
+                                    TextButton(
+                                        modifier = Modifier.align(Alignment.End),
+                                        enabled = !historyUpdating && entry.password != item?.password,
+                                        onClick = {
+                                            revealedHistoryId = null
+                                            historyMessage = null
+                                            restoreHistoryId = entry.id
+                                        }
+                                    ) {
+                                        Text(stringResource(
+                                            if (entry.password == item?.password) R.string.history_already_current
+                                            else R.string.history_restore
+                                        ))
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    if (historyUpdating) item { CircularProgressIndicator() }
+                    historyMessage?.let { message ->
+                        item { Text(message, color = MaterialTheme.colorScheme.error) }
                     }
                 }
             },
             confirmButton = {
-                TextButton(onClick = { showHistory = false; revealedHistoryId = null; viewModel.clearHistory() }) { Text("关闭") }
-            }
+                if (askedId != null) {
+                    TextButton(enabled = !historyUpdating, onClick = {
+                        viewModel.restoreHistory(askedId) { changed, message ->
+                            when {
+                                changed != null -> {
+                                    closeHistory()
+                                    toast(if (changed) restored else alreadyCurrent)
+                                }
+                                message != null -> {
+                                    closeHistory()
+                                    toast(message)
+                                }
+                                else -> {
+                                    restoreHistoryId = null
+                                    historyMessage = restoreFailed
+                                }
+                            }
+                        }
+                    }) { Text(stringResource(R.string.history_restore)) }
+                } else {
+                    TextButton(enabled = !historyUpdating, onClick = {
+                        if (showHistorySettings) {
+                            historyMessage = null
+                            showHistorySettings = false
+                        } else closeHistory()
+                    }) { Text(stringResource(R.string.history_close)) }
+                }
+            },
+            dismissButton = if (askedId != null) {
+                {
+                    TextButton(enabled = !historyUpdating, onClick = { restoreHistoryId = null }) {
+                        Text(stringResource(R.string.history_cancel))
+                    }
+                }
+            } else null
         )
     }
 

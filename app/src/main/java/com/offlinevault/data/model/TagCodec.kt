@@ -14,7 +14,9 @@ object TagCodec {
     private val gson = Gson()
 
     fun encode(tags: List<String>): String =
-        JSON_PREFIX + gson.toJson(normalize(tags))
+        encodeNormalized(normalize(tags))
+
+    internal fun encodeNormalized(tags: List<String>): String = JSON_PREFIX + gson.toJson(tags)
 
     fun decode(value: String): List<String> {
         if (value.isBlank()) return emptyList()

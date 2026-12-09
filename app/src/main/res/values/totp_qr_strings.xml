@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="totp_qr_import">从本地二维码图片添加 TOTP</string>
+    <string name="totp_qr_reading">正在读取二维码…</string>
+    <string name="totp_qr_invalid">无法读取一个有效的 TOTP 二维码。请选择清晰且仅含一个二维码的本地图片（最多 8 MB）。</string>
+    <string name="totp_qr_picker_unavailable">无法打开本地图片选择器。你仍可以手动填写 TOTP 配置。</string>
+    <string name="totp_qr_confirm_title">确认添加验证码</string>
+    <string name="totp_qr_issuer">发行方：%1$s</string>
+    <string name="totp_qr_account">账户：%1$s</string>
+    <string name="totp_qr_parameters">%1$s · %2$d 位 · 每 %3$d 秒更新</string>
+    <string name="totp_qr_confirm_hint">确认后先加入当前编辑表单。点击保存后，TOTP 将加密存入这条密码记录。</string>
+    <string name="totp_qr_add">添加到表单</string>
+    <string name="totp_qr_cancel">取消</string>
+    <string name="totp_qr_added">已添加到表单，请保存这条记录。</string>
+    <string name="totp_qr_duplicate">这条记录已有相同的 TOTP 密钥，或同一发行方的相同账户。</string>
+    <string name="totp_qr_add_unavailable">当前无法添加验证码。请检查记录状态及安全字段数量。</string>
+</resources>

@@ -5,10 +5,12 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import androidx.lifecycle.ViewModelStore
 import com.offlinevault.data.repository.PasswordRepository
+import com.offlinevault.data.repository.FolderRepository
 import com.offlinevault.data.repository.VaultRepository
 import com.offlinevault.data.backup.BackupManager
 import com.offlinevault.data.dao.PasswordDao
 import com.offlinevault.data.model.PasswordEntity
+import com.offlinevault.data.model.PasswordHistoryEntity
 import com.offlinevault.security.VaultLockedException
 import com.offlinevault.viewmodel.PasswordDetailViewModel
 import com.offlinevault.viewmodel.PasswordEditViewModel
@@ -25,6 +27,7 @@ import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Assert.assertThrows
 import org.junit.Test
@@ -49,12 +52,12 @@ class MigrationTest {
 
     @Test
     fun allHistoricalVersionsMigrateToLatestWithoutLosingRows() = runBlocking {
-        for (version in 1..4) {
+        for (version in 1..6) {
             SessionManager.unlock(CryptoManager.newDataEncryptionKey())
             createHistoricalDatabase(version)
             val database = AppDatabase.openForMigrationTest(context, testDb)
             try {
-                // Forces Room to run the production migration chain and validate its v5 schema.
+                // Forces Room to run the production migration chain and validate its latest schema.
                 database.openHelper.writableDatabase
                 val credential = database.passwordDao().getById("credential-$version")
                 assertNotNull("v$version credential was lost", credential)
@@ -62,6 +65,7 @@ class MigrationTest {
                     assertEquals("vault-$version", row.vaultId)
                     assertEquals(0L, row.deletedAt)
                     assertFalse(row.favorite)
+                    assertNull(row.folderId)
                 }
                 assertNotNull("v$version vault was lost", database.vaultDao().getById("vault-$version"))
                 VaultRepository(database.vaultDao()).migrateLegacyMetadata()
@@ -139,6 +143,92 @@ class MigrationTest {
     }
 
     @Test
+    fun failedHistoryInsertRollsBackTheEntireEncryptedBackupRestore() = runBlocking {
+        SessionManager.unlock(CryptoManager.newDataEncryptionKey())
+        val sourceName = "backup-rollback-source-test.db"
+        val source = AppDatabase.openForMigrationTest(context, sourceName)
+        val destination = AppDatabase.openForMigrationTest(context, testDb)
+        val backupPassword = "synthetic-backup-password"
+        try {
+            val sourceVaults = VaultRepository(source.vaultDao(), source)
+            val sourceCredentials = PasswordRepository(source.passwordDao(), source)
+            val sourceVault = sourceVaults.create("Synthetic source", "lock")
+            val folder = FolderRepository(source.folderDao(), source.vaultDao(), source)
+                .create(sourceVault.id, "Synthetic folder", SessionManager.requireActiveSession())
+            val row = sourceCredentials.save(null, sourceVault.id, "Example", "user", "original", "", emptyList(), "",
+                destinationFolderId = folder)
+            sourceCredentials.save(row, sourceVault.id, "Example", "user", "changed", "", emptyList(), "")
+            val backup = BackupManager(sourceVaults, sourceCredentials, source).buildEncryptedJsonBackup(backupPassword)
+
+            val targetVaults = VaultRepository(destination.vaultDao(), destination)
+            val original = targetVaults.ensureDefault()
+            val targetDao = destination.passwordDao()
+            var historyWrites = 0
+            val failingDao = object : PasswordDao by targetDao {
+                override suspend fun insertHistory(entry: PasswordHistoryEntity) {
+                    targetDao.insertHistory(entry)
+                    historyWrites++
+                    error("synthetic history write failure")
+                }
+            }
+            val manager = BackupManager(targetVaults, PasswordRepository(failingDao, destination), destination)
+            val failure = assertThrows(IllegalStateException::class.java) {
+                runBlocking { manager.importJsonBackup(backup, backupPassword) }
+            }
+            assertEquals("synthetic history write failure", failure.message)
+            assertEquals(1, historyWrites)
+            assertEquals(listOf(original.id), destination.vaultDao().getAllVaultsOnce().map { it.id })
+            assertTrue(targetDao.getAllIncludingTrashedOnce().isEmpty())
+            assertTrue(targetDao.allHistoryOnce().isEmpty())
+            assertTrue(destination.folderDao().allOnce().isEmpty())
+        } finally {
+            destination.close()
+            source.close()
+            context.deleteDatabase(sourceName)
+        }
+    }
+
+    @Test
+    fun restoringHistoryPreservesMetadataDeduplicatesAndRejectsDamagedVersions() = runBlocking {
+        SessionManager.unlock(CryptoManager.newDataEncryptionKey())
+        val database = AppDatabase.openForMigrationTest(context, testDb)
+        try {
+            val dao = database.passwordDao()
+            val vault = VaultRepository(database.vaultDao(), database).ensureDefault()
+            val repository = PasswordRepository(dao, database)
+            val id = repository.save(null, vault.id, "Account", "user", "alpha", "", listOf("tag"), "note")
+            suspend fun change(value: String) {
+                repository.save(id, vault.id, "Account", "user", value, "", listOf("tag"), "note")
+            }
+            change("beta")
+            change("alpha")
+            change("beta")
+            change("beta")
+            val history = repository.history(id)
+            assertEquals(listOf("alpha", "beta"), history.map { it.password })
+            val alpha = history.first()
+            assertTrue(repository.restoreHistory(id, alpha.id))
+            assertFalse(repository.restoreHistory(id, alpha.id))
+            val restored = requireNotNull(repository.getDecrypted(id))
+            assertEquals("alpha", restored.password)
+            assertEquals(listOf("tag"), restored.tags)
+            assertEquals("note", restored.note)
+            assertEquals(listOf("beta", "alpha"), repository.history(id).map { it.password })
+
+            val damaged = dao.historyForOnce(id).first()
+            dao.migrateHistoryEncryptionIfUnchanged(damaged.id, damaged.encryptedPassword, "enc:v4:damaged")
+            assertThrows(com.offlinevault.security.VaultDataCorruptionException::class.java) {
+                runBlocking { repository.restoreHistory(id, damaged.id) }
+            }
+            assertEquals("alpha", repository.getDecrypted(id)?.password)
+            assertEquals(listOf("alpha"), repository.history(id).map { it.password })
+            assertEquals(2, dao.historyForOnce(id).size)
+        } finally {
+            database.close()
+        }
+    }
+
+    @Test
     fun closingHistoryCancelsAnInflightPlaintextRead() = runBlocking {
         SessionManager.unlock(CryptoManager.newDataEncryptionKey())
         val database = AppDatabase.openForMigrationTest(context, testDb)
@@ -203,11 +293,12 @@ class MigrationTest {
                 override suspend fun updateWithHistory(
                     item: PasswordEntity,
                     historyEntry: com.offlinevault.data.model.PasswordHistoryEntity?,
-                    historyKeep: Int
+                    historyKeep: Int,
+                    supersededHistoryIds: List<String>
                 ) {
                     writeEntered.complete(Unit)
                     releaseWrite.await()
-                    database.passwordDao().updateWithHistory(item, historyEntry, historyKeep)
+                    database.passwordDao().updateWithHistory(item, historyEntry, historyKeep, supersededHistoryIds)
                 }
             }
             val editor = withContext(Dispatchers.Main) {
@@ -259,6 +350,7 @@ class MigrationTest {
                     "createdAt INTEGER NOT NULL, updatedAt INTEGER NOT NULL" +
                     (if (version >= 3) ", deletedAt INTEGER NOT NULL DEFAULT 0" else "") +
                     (if (version >= 5) ", favorite INTEGER NOT NULL DEFAULT 0" else "") +
+                    (if (version >= 6) ", encryptedCustomFields TEXT NOT NULL DEFAULT ''" else "") +
                     ", PRIMARY KEY(id), FOREIGN KEY(vaultId) REFERENCES vaults(id) ON DELETE CASCADE)"
             )
             database.execSQL("CREATE INDEX index_passwords_vaultId ON passwords(vaultId)")

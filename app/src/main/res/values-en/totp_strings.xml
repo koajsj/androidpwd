@@ -1,0 +1,28 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="totp_title">Authenticator</string>
+    <string name="totp_back">Back</string>
+    <string name="totp_clock_hint">Codes are generated offline using the system clock. If a code is rejected, check that automatic date and time are enabled.</string>
+    <string name="totp_empty_title">No verification codes</string>
+    <string name="totp_empty_body">Add a TOTP field from the credential editor.</string>
+    <string name="totp_unreadable">Could not read secure fields in %1$d records. Check the original credentials.</string>
+    <string name="totp_load_failed">Could not load the authenticator list. Try again.</string>
+    <string name="totp_retry">Retry</string>
+    <string name="totp_refreshing">Refreshing</string>
+    <string name="totp_remaining">Refreshes in %1$d s</string>
+    <string name="totp_show">Show</string>
+    <string name="totp_hide">Hide</string>
+    <string name="totp_copy">Copy code</string>
+    <string name="totp_edit_account">Edit credential</string>
+    <string name="totp_code">Verification code</string>
+    <string name="totp_copied">Code copied; Android may delay background clearing</string>
+    <string name="totp_copy_failed">Could not copy. Try again.</string>
+    <string name="totp_generate_failed">Could not generate a code. Check the system clock or account configuration.</string>
+    <string name="totp_invalid_config">Enter a valid Base32 key or TOTP configuration.</string>
+    <string name="totp_delete_title">Remove this code?</string>
+    <string name="totp_delete_body">Saving the credential will remove this code configuration. Make sure you can still sign in.</string>
+    <string name="totp_delete">Remove</string>
+    <string name="totp_cancel">Cancel</string>
+    <string name="totp_loading">Loading verification codes</string>
+    <string name="totp_second_factor_hint">Storing codes and passwords together does not provide an independent second factor.</string>
+</resources>

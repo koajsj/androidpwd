@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="health_export_affected">%1$d 筆紀錄使用弱密碼或重複密碼</string>
+    <string name="health_export_description">報告根據本次本機檢查。確認後可儲存不含帳號明細的摘要。</string>
+    <string name="health_export_incomplete">部分紀錄或受保護欄位無法讀取，暫時無法匯出報告。</string>
+    <string name="health_export_action">匯出摘要</string>
+    <string name="health_export_writing">正在寫入報告…</string>
+    <string name="health_export_title">匯出安全統計？</string>
+    <string name="health_export_confirm_body">將儲存未加密的 JSON 檔案，僅包含統計數量和復原及備份狀態，不含帳號、網址、密碼或復原資料。請選擇可信位置。此報告不是備份。</string>
+    <string name="health_export_choose">選擇儲存位置</string>
+    <string name="health_export_cancel">取消</string>
+    <string name="health_export_failed">無法寫入報告，請檢查儲存位置。</string>
+    <string name="health_export_saved">已寫入安全統計報告</string>
+    <string name="health_export_picker_unavailable">無法開啟檔案選擇器，未匯出報告。</string>
+    <string name="health_export_report_unavailable">報告已逾期或檢查未完成。請重新檢查後匯出。</string>
+</resources>

@@ -38,9 +38,6 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import android.net.Uri
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.ArrowDropDown
@@ -74,6 +71,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -82,9 +80,14 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.semantics.semantics
@@ -94,20 +97,27 @@ import androidx.compose.foundation.layout.wrapContentWidth
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import com.offlinevault.data.backup.ImportPreview
 import com.offlinevault.data.backup.ImportResult
 import com.offlinevault.data.model.PasswordEntity
 import com.offlinevault.data.model.TagCodec
-import com.offlinevault.security.LockGuard
+import com.offlinevault.data.repository.FolderRepository
+import com.offlinevault.data.repository.PasswordRepository
+import com.offlinevault.data.repository.PasswordSearchRef
+import com.offlinevault.data.repository.VaultFolder
 import com.offlinevault.security.PasswordStrengthChecker
 import com.offlinevault.security.SessionManager
+import com.offlinevault.security.VaultLockedException
+import com.offlinevault.ui.components.BackupImportSource
 import com.offlinevault.ui.components.CardShape
-import com.offlinevault.ui.components.ImportPreviewDialog
-import com.offlinevault.ui.components.PasteImportDialog
+import com.offlinevault.ui.components.CredentialMoveDialog
+import com.offlinevault.ui.components.FolderManagerDialog
+import com.offlinevault.ui.components.ImportPreviewState
+import com.offlinevault.ui.components.ImportReview
+import com.offlinevault.ui.components.ImportReviewCache
+import com.offlinevault.ui.components.ImportReviewDialog
 import com.offlinevault.ui.components.PasswordVisualField
 import com.offlinevault.ui.components.RiskChip
-import com.offlinevault.utils.FileIo
-import com.offlinevault.utils.FilePickerCompat
+import com.offlinevault.ui.components.rememberBackupImportEntry
 import com.offlinevault.utils.ImportFormatDetector
 import com.offlinevault.utils.toUserMessage
 import com.offlinevault.viewmodel.PasswordListViewModel
@@ -115,24 +125,36 @@ import com.offlinevault.viewmodel.SortOrder
 import com.offlinevault.viewmodel.ListFilter
 import com.offlinevault.ui.components.VaultTextField
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.util.Locale
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun PasswordListScreen(
+internal fun PasswordListScreen(
     viewModel: PasswordListViewModel,
+    generation: Long,
+    importReviewCache: ImportReviewCache,
+    passwords: PasswordRepository,
+    folders: FolderRepository,
     onOpenItem: (String) -> Unit,
     onAddItem: () -> Unit,
-    onOpenSettings: () -> Unit
+    onOpenSettings: () -> Unit,
+    onOpenSearch: () -> Unit,
+    onOpenHealth: () -> Unit,
+    onOpenTotp: () -> Unit,
+    onLock: () -> Unit
 ) {
     val items by viewModel.tiaomu.collectAsStateWithLifecycle()
     val query by viewModel.sousuoChaxun.collectAsStateWithLifecycle()
     val tags by viewModel.biaoqianLiebiao.collectAsStateWithLifecycle()
-    val activeTag by viewModel.dangqianBiaoqian.collectAsStateWithLifecycle()
+    val activeTags by viewModel.activeTags.collectAsStateWithLifecycle()
     val vaultName by viewModel.mimakuMingcheng.collectAsStateWithLifecycle()
     val vaults by viewModel.vaults.collectAsStateWithLifecycle()
+    val currentVaultId by viewModel.currentVaultId.collectAsStateWithLifecycle()
+    val activeFolder by viewModel.activeFolder.collectAsStateWithLifecycle()
+    val currentFolder = activeFolder?.takeIf { it.vaultId == currentVaultId }
     val errorMessage by viewModel.cuowuXinxi.collectAsStateWithLifecycle()
     val selectedIds by viewModel.selectedIds.collectAsStateWithLifecycle()
     val sortOrder by viewModel.sortOrder.collectAsStateWithLifecycle()
@@ -141,14 +163,14 @@ fun PasswordListScreen(
     val selectionMode = selectedIds.isNotEmpty()
 
     val context = LocalContext.current
+    val resources = LocalResources.current
     val scope = rememberCoroutineScope()
     val snackbar = remember { SnackbarHostState() }
 
     var importJsonPasswordPrompt by remember { mutableStateOf(false) }
     var pendingImportJson by remember { mutableStateOf<String?>(null) }
-    var pendingImportAction by remember { mutableStateOf<ListPendingImportAction?>(null) }
-    var pendingImportPreview by remember { mutableStateOf<ImportPreview?>(null) }
-    var showPasteImport by remember { mutableStateOf(false) }
+    val importPreview = remember(generation) { ImportPreviewState(generation) }
+    var importReview by remember(generation) { mutableStateOf<ImportReview?>(null) }
     var showSort by remember { mutableStateOf(false) }
     var confirmBatchDelete by remember { mutableStateOf(false) }
     var showBatchMenu by remember { mutableStateOf(false) }
@@ -159,6 +181,33 @@ fun PasswordListScreen(
     var showRenameVault by remember { mutableStateOf(false) }
     var confirmVaultDelete by remember { mutableStateOf(false) }
     var vaultNameDraft by remember { mutableStateOf("") }
+    var manageFolders by remember(currentVaultId) { mutableStateOf(false) }
+    var moveRequest by remember(currentVaultId) { mutableStateOf<Set<PasswordSearchRef>?>(null) }
+    var folderOptions by remember(currentVaultId) { mutableStateOf<List<VaultFolder>?>(null) }
+    var foldersFailed by remember(currentVaultId) { mutableStateOf(false) }
+    var folderLoadAttempts by remember(currentVaultId) { mutableStateOf(0) }
+
+    LaunchedEffect(currentVaultId, generation, folderLoadAttempts) {
+        if (currentVaultId.isBlank()) return@LaunchedEffect
+        foldersFailed = false
+        folderOptions = null
+        val vaultId = currentVaultId
+        try {
+            folders.observe(vaultId).collect { rows ->
+                SessionManager.withActiveSessionNow(generation) {
+                    folderOptions = rows
+                    val id = viewModel.activeFolder.value?.takeIf { it.vaultId == vaultId }?.folderId
+                    if (id != null && rows.none { it.id == id }) viewModel.filterFolder(vaultId, false, null)
+                }
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: VaultLockedException) {
+            folderOptions = null
+        } catch (_: Exception) {
+            foldersFailed = true
+        }
+    }
 
     // While selecting, the system back button exits selection instead of leaving the screen.
     BackHandler(enabled = selectionMode) { viewModel.clearSelection() }
@@ -179,7 +228,42 @@ fun PasswordListScreen(
     }
 
     fun toast(msg: String) = scope.launch { snackbar.showSnackbar(msg) }
-    fun importToast(r: ImportResult) = toast(r.toUserMessage())
+    fun showImportResult(result: ImportResult) {
+        if (result.commitReceipt == null) toast(result.toUserMessage(resources))
+        else importReview = importReviewCache.record(result)
+    }
+
+    if (manageFolders && folderOptions != null) {
+        FolderManagerDialog(
+            vaultId = currentVaultId,
+            generation = generation,
+            repository = folders,
+            folders = folderOptions.orEmpty(),
+            filtered = currentFolder != null,
+            selectedFolderId = currentFolder?.folderId,
+            onSelect = { filter, id ->
+                viewModel.filterFolder(currentVaultId, filter, id)
+                manageFolders = false
+            },
+            onDismiss = { manageFolders = false }
+        )
+    }
+    moveRequest?.let { selection ->
+        CredentialMoveDialog(
+            selected = selection,
+            vaultNames = vaults.associate { it.id to it.name },
+            folders = folders,
+            passwords = passwords,
+            generation = generation,
+            initialVaultId = currentVaultId,
+            onDismiss = { moveRequest = null },
+            onFinished = { message ->
+                moveRequest = null
+                viewModel.clearSelection()
+                toast(message)
+            }
+        )
+    }
 
     androidx.compose.runtime.LaunchedEffect(errorMessage) {
         errorMessage?.let {
@@ -199,13 +283,14 @@ fun PasswordListScreen(
         }
         if (kind == ImportFormatDetector.Kind.CSV) {
             val targetVaultId = viewModel.dangqianMimakuId()
-            viewModel.yulanCsvDaoru(text, targetVaultId) { result ->
-                val preview = result.preview
-                if (preview != null) {
-                    pendingImportAction = ListPendingImportAction.Csv(text, targetVaultId)
-                    pendingImportPreview = preview
-                } else {
-                    toast(result.errorMessage ?: "无法预览 CSV")
+            importPreview.prepare(
+                submit = { strategy ->
+                    viewModel.daoruCsv(text, targetVaultId, generation, strategy, ::showImportResult)
+                },
+                onError = { toast(it ?: "无法预览 CSV") }
+            ) { publish ->
+                viewModel.yulanCsvDaoru(text, targetVaultId, generation) { result ->
+                    publish(result.preview, result.errorMessage)
                 }
             }
         } else {
@@ -223,88 +308,31 @@ fun PasswordListScreen(
         }
     }
 
-    fun executePendingImport(strategy: com.offlinevault.data.backup.ImportConflictStrategy) {
-        when (val action = pendingImportAction) {
-            is ListPendingImportAction.Csv -> {
-                viewModel.daoruCsv(action.content, action.vaultId, strategy) { importToast(it) }
+    fun previewJsonImport(text: String, password: String) {
+        importPreview.prepare(
+            submit = { strategy ->
+                viewModel.daoruJson(text, password, generation, strategy, ::showImportResult)
+            },
+            onError = { toast(it ?: "无法预览备份") }
+        ) { publish ->
+            viewModel.yulanJsonDaoru(text, password, generation) { result ->
+                publish(result.preview, result.errorMessage)
             }
-            is ListPendingImportAction.Json -> {
-                viewModel.daoruJson(action.content, action.password, strategy) { importToast(it) }
-            }
-            null -> Unit
-        }
-        pendingImportAction = null
-        pendingImportPreview = null
-    }
-
-    fun handlePickedUri(uri: Uri?) {
-        LockGuard.suppressNextBackground = false
-        if (uri == null) return
-        val generation = SessionManager.sessionGeneration
-        // The activity may have auto-locked while the system picker was in front. Do not retain a
-        // selected backup or attempt an import after the in-memory data-encryption key is cleared.
-        if (!SessionManager.isUnlocked) {
-            toast("密码库已锁定，请解锁后重新导入")
-            return
-        }
-        scope.launch {
-            val text = try {
-                FileIo.readText(context, uri, generation)
-            } catch (_: com.offlinevault.security.VaultLockedException) {
-                toast("密码库已锁定，请解锁后重新导入")
-                return@launch
-            }
-            if (text == null) {
-                toast("无法读取文件，或文件超过 10 MB")
-                return@launch
-            }
-            handleImportText(text, uri.toString(), generation)
         }
     }
 
-    // Storage Access Framework picker (system DocumentsUI). Available on every Android 8.0+ device,
-    // no third-party file manager required.
-    val openDocumentLauncher = rememberLauncherForActivityResult(
-        ActivityResultContracts.OpenDocument()
-    ) { uri ->
-        handlePickedUri(uri)
-    }
-
-    // Fallback for stripped ROMs that lack DocumentsUI: ACTION_GET_CONTENT.
-    val getContentLauncher = rememberLauncherForActivityResult(
-        ActivityResultContracts.StartActivityForResult()
-    ) { result ->
-        if (result.resultCode == android.app.Activity.RESULT_OK) handlePickedUri(FilePickerCompat.extractUri(result.data))
-        else handlePickedUri(null)
-    }
-
-    fun launchImport() {
-        LockGuard.suppressNextBackground = true
-        // Try three pickers in order, catching ALL exceptions each time (some ROMs throw
-        // SecurityException/RuntimeException rather than ActivityNotFoundException):
-        //   1. SAF OpenDocument (system DocumentsUI) — present on every stock Android 8.0+.
-        //   2. ACTION_GET_CONTENT via system chooser.
-        //   3. ACTION_GET_CONTENT directly (no chooser) — for ROMs whose chooser itself refuses.
-        try {
-            openDocumentLauncher.launch(FilePickerCompat.importMimeTypes)
-            return
-        } catch (_: Exception) {
-            // DocumentsUI unavailable/blocked.
-        }
-        try {
-            getContentLauncher.launch(FilePickerCompat.createFallbackImportChooser())
-            return
-        } catch (_: Exception) {
-        }
-        try {
-            getContentLauncher.launch(FilePickerCompat.createDirectGetContentIntent())
-            return
-        } catch (_: Exception) {
-        }
-        LockGuard.suppressNextBackground = false
-        showPasteImport = true
-        toast("文件选择器不可用，已打开粘贴导入")
-    }
+    val startImport = rememberBackupImportEntry(
+        generation = generation,
+        canStart = {
+            !viewModel.isImporting && importReview == null && pendingImportJson == null && !importPreview.hasRequest
+        },
+        pendingReview = viewModel::pendingImportReview,
+        onReview = { importReview = importReviewCache.reopen(it) },
+        onImportText = { text, sourceName, requestGeneration, _ ->
+            handleImportText(text, sourceName, requestGeneration)
+        },
+        onMessage = { toast(it) }
+    )
 
     Scaffold(
         containerColor = androidx.compose.ui.graphics.Color.Transparent,
@@ -326,6 +354,18 @@ fun PasswordListScreen(
                         Box {
                             IconButton(onClick = { showBatchMenu = true }, enabled = !batchBusy) { Icon(Icons.Filled.MoreVert, contentDescription = "批量管理") }
                             DropdownMenu(expanded = showBatchMenu, onDismissRequest = { showBatchMenu = false }) {
+                                DropdownMenuItem(
+                                    text = { Text(stringResource(R.string.list_select_visible)) },
+                                    onClick = { showBatchMenu = false; viewModel.selectVisible() }
+                                )
+                                DropdownMenuItem(
+                                    text = { Text(stringResource(R.string.move_action)) },
+                                    enabled = currentVaultId.isNotBlank() && vaults.isNotEmpty(),
+                                    onClick = {
+                                        showBatchMenu = false
+                                        moveRequest = selectedIds.mapTo(linkedSetOf()) { PasswordSearchRef(it, currentVaultId) }
+                                    }
+                                )
                                 listOf("收藏所选" to true, "取消收藏" to false).forEach { (title, favorite) ->
                                     DropdownMenuItem(text = { Text(title) }, onClick = {
                                         showBatchMenu = false
@@ -358,17 +398,38 @@ fun PasswordListScreen(
                     actions = {
                         Box {
                             IconButton(onClick = { showSort = true }) {
-                                Icon(Icons.Filled.MoreVert, contentDescription = "排序与导入")
+                                Icon(Icons.Filled.MoreVert, contentDescription = stringResource(R.string.list_actions))
                             }
                             DropdownMenu(expanded = showSort, onDismissRequest = { showSort = false }) {
                                 DropdownMenuItem(
+                                    text = { Text(stringResource(R.string.vault_search_title)) },
+                                    onClick = { showSort = false; onOpenSearch() }
+                                )
+                                DropdownMenuItem(
+                                    text = { Text(stringResource(R.string.list_open_health)) },
+                                    onClick = { showSort = false; onOpenHealth() }
+                                )
+                                DropdownMenuItem(
+                                    text = { Text(stringResource(R.string.list_open_totp)) },
+                                    onClick = { showSort = false; onOpenTotp() }
+                                )
+                                DropdownMenuItem(
+                                    text = { Text(stringResource(R.string.list_lock_now)) },
+                                    onClick = { showSort = false; onLock() }
+                                )
+                                androidx.compose.material3.HorizontalDivider()
+                                DropdownMenuItem(
                                     text = { Text("导入密码") },
                                     leadingIcon = { Icon(ImageVector.vectorResource(R.drawable.ic_download), contentDescription = null) },
-                                    onClick = { showSort = false; launchImport() }
+                                    onClick = { showSort = false; startImport(BackupImportSource.DOCUMENTS, false) }
+                                )
+                                DropdownMenuItem(
+                                    text = { Text(stringResource(R.string.backup_import_file_manager)) },
+                                    onClick = { showSort = false; startImport(BackupImportSource.FILE_MANAGER, false) }
                                 )
                                 DropdownMenuItem(
                                     text = { Text("粘贴导入") },
-                                    onClick = { showSort = false; showPasteImport = true }
+                                    onClick = { showSort = false; startImport(BackupImportSource.PASTE, false) }
                                 )
                                 androidx.compose.material3.HorizontalDivider()
                                 SortMenuItem("最近更新", SortOrder.UPDATED, sortOrder) {
@@ -444,6 +505,7 @@ fun PasswordListScreen(
             OutlinedTextField(
                 value = query,
                 onValueChange = viewModel::shezhiChaxun,
+                label = { Text(stringResource(R.string.list_search_label)) },
                 placeholder = { Text("搜索标题、账号、网址或标签…") },
                 leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null) },
                 trailingIcon = {
@@ -462,10 +524,33 @@ fun PasswordListScreen(
                 )
             )
 
+            val folderLabel = when {
+                currentFolder == null -> stringResource(R.string.folder_all_items)
+                currentFolder.folderId == null -> stringResource(R.string.folder_unfiled)
+                else -> folderOptions?.firstOrNull { it.id == currentFolder.folderId }?.name
+                    ?: stringResource(R.string.folder_title)
+            }
+            TextButton(
+                onClick = {
+                    if (foldersFailed) folderLoadAttempts++ else manageFolders = true
+                },
+                enabled = !batchBusy && !selectionMode && (foldersFailed || folderOptions != null)
+            ) {
+                Text(if (foldersFailed) stringResource(R.string.folder_load_retry)
+                else stringResource(R.string.folder_filter_label, folderLabel), maxLines = 2, overflow = TextOverflow.Ellipsis)
+            }
+
             LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 items(ListFilter.entries.toList()) { filter ->
-                    FilterChip(selected = listFilter == filter, onClick = { viewModel.setFilter(filter) },
-                        label = { Text(when (filter) { ListFilter.ALL -> "全部"; ListFilter.FAVORITES -> "收藏"; ListFilter.WEAK -> "弱密码" }) })
+                    FilterChip(selected = listFilter == filter, enabled = !batchBusy, onClick = { viewModel.setFilter(filter) },
+                        label = {
+                            Text(when (filter) {
+                                ListFilter.ALL -> "全部"
+                                ListFilter.FAVORITES -> "收藏"
+                                ListFilter.WEAK -> "弱密码"
+                                ListFilter.RECENT -> stringResource(R.string.list_recently_changed)
+                            })
+                        })
                 }
             }
             if (tags.isNotEmpty()) {
@@ -473,7 +558,8 @@ fun PasswordListScreen(
                 LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     items(tags, key = { it.lowercase(Locale.ROOT) }) { tag ->
                         FilterChip(
-                            selected = activeTag == tag,
+                            selected = activeTags.any { it.equals(tag, ignoreCase = true) },
+                            enabled = !batchBusy,
                             onClick = { viewModel.qiehuanBiaoqian(tag) },
                             label = { Text(tag) },
                             colors = FilterChipDefaults.filterChipColors(
@@ -487,7 +573,7 @@ fun PasswordListScreen(
 
             Spacer(Modifier.height(12.dp))
             Text(
-                "${items.size} 项密码${if (activeTag != null) " · $activeTag" else ""}",
+                "${items.size} 项密码",
                 style = MaterialTheme.typography.labelMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.padding(vertical = 4.dp)
@@ -501,13 +587,20 @@ fun PasswordListScreen(
                         Icon(Icons.Filled.Search, contentDescription = null,
                             tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(32.dp))
                         Spacer(Modifier.height(16.dp))
-                        Text(if (query.isBlank() && activeTag == null && listFilter == ListFilter.ALL) "第一项密码，从这里开始" else "没有匹配的密码",
+                        val hasFilters = query.isNotBlank() || activeTags.isNotEmpty() || listFilter != ListFilter.ALL ||
+                            currentFolder != null
+                        Text(if (!hasFilters) "第一项密码，从这里开始" else "没有匹配的密码",
                             style = MaterialTheme.typography.titleMedium)
                         Spacer(Modifier.height(8.dp))
-                        Text(if (query.isBlank() && activeTag == null && listFilter == ListFilter.ALL) "点击“添加密码”，或从右上角菜单导入。" else "试试其他关键词，或取消筛选。",
+                        Text(if (!hasFilters) "点击“添加密码”，或从右上角菜单导入。" else "试试其他关键词，或取消筛选。",
                             style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             textAlign = androidx.compose.ui.text.style.TextAlign.Center)
+                        if (hasFilters) {
+                            TextButton(onClick = viewModel::clearSearchFilters) {
+                                Text(stringResource(R.string.list_clear_filters))
+                            }
+                        }
                     }
                 }
             } else {
@@ -518,13 +611,16 @@ fun PasswordListScreen(
                     items(items, key = { it.id }, contentType = { "password" }) { item ->
                         PasswordCard(
                             item = item,
+                            query = query.trim(),
                             modifier = Modifier.animateItem(fadeInSpec = null, fadeOutSpec = null, placementSpec = tween(180)),
                             selected = item.id in selectedIds,
                             selectionMode = selectionMode,
                             onClick = {
-                                if (selectionMode) viewModel.toggleSelected(item.id) else onOpenItem(item.id)
+                                if (!batchBusy) {
+                                    if (selectionMode) viewModel.toggleSelected(item.id) else onOpenItem(item.id)
+                                }
                             },
-                            onLongClick = { viewModel.toggleSelected(item.id) },
+                            onLongClick = { if (!batchBusy) viewModel.toggleSelected(item.id) },
                             onToggleFavorite = { viewModel.toggleFavorite(item.id, !item.favorite) }
                         )
                     }
@@ -718,17 +814,7 @@ fun PasswordListScreen(
                         importJsonPasswordPrompt = false
                         val json = pendingImportJson
                         pendingImportJson = null
-                        if (json != null) {
-                            viewModel.yulanJsonDaoru(json, password) { result ->
-                                val preview = result.preview
-                                if (preview != null) {
-                                    pendingImportAction = ListPendingImportAction.Json(json, password)
-                                    pendingImportPreview = preview
-                                } else {
-                                    toast(result.errorMessage ?: "无法预览备份")
-                                }
-                            }
-                        }
+                        if (json != null) previewJsonImport(json, password)
                     },
                     enabled = password.isNotEmpty()
                 ) { Text("继续") }
@@ -739,24 +825,17 @@ fun PasswordListScreen(
         )
     }
 
-    if (pendingImportPreview != null && pendingImportAction != null) {
-        ImportPreviewDialog(
-            preview = pendingImportPreview!!,
-            onDismiss = {
-                pendingImportPreview = null
-                pendingImportAction = null
-            },
-            onConfirm = { strategy -> executePendingImport(strategy) }
-        )
-    }
+    importPreview.Dialog()
 
-    if (showPasteImport) {
-        PasteImportDialog(
-            onDismiss = { showPasteImport = false },
-            onImport = { content ->
-                showPasteImport = false
-                val generation = SessionManager.sessionGeneration
-                scope.launch { handleImportText(content, "", generation) }
+    importReview?.let { review ->
+        ImportReviewDialog(
+            review = review,
+            onDismiss = { if (importReview === review) importReview = null },
+            onReviewed = { receipt ->
+                if (importReview === review) {
+                    viewModel.confirmImportReviewed(receipt, generation)
+                    importReviewCache.forget(receipt)
+                }
             }
         )
     }
@@ -790,11 +869,6 @@ fun PasswordListScreen(
     }
 }
 
-private sealed interface ListPendingImportAction {
-    data class Json(val content: String, val password: String) : ListPendingImportAction
-    data class Csv(val content: String, val vaultId: String) : ListPendingImportAction
-}
-
 @Composable
 private fun SortMenuItem(
     label: String,
@@ -817,6 +891,7 @@ private fun SortMenuItem(
 @Composable
 private fun PasswordCard(
     item: PasswordEntity,
+    query: String,
     modifier: Modifier = Modifier,
     selected: Boolean,
     selectionMode: Boolean,
@@ -876,12 +951,12 @@ private fun PasswordCard(
         }
         Spacer(Modifier.size(14.dp))
         Column(Modifier.weight(1f)) {
-            Text(item.title.ifEmpty { "无标题" }, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(searchHighlight(item.title.ifEmpty { "无标题" }, query), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
             if (item.username.isNotEmpty()) {
-                Text(item.username, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(searchHighlight(item.username, query), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
             if (item.url.isNotEmpty()) {
-                Text(item.url, style = MaterialTheme.typography.bodySmall,
+                Text(searchHighlight(item.url, query), style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
@@ -900,7 +975,7 @@ private fun PasswordCard(
                             .padding(horizontal = 8.dp, vertical = 2.dp)
                     ) {
                         Text(
-                            tag,
+                            searchHighlight(tag, query),
                             style = MaterialTheme.typography.labelMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             maxLines = 1,
@@ -923,6 +998,19 @@ private fun PasswordCard(
                     tint = favoriteTint
                 )
             }
+        }
+    }
+}
+
+@Composable
+private fun searchHighlight(value: String, query: String): AnnotatedString {
+    val foreground = MaterialTheme.colorScheme.onTertiaryContainer
+    val background = MaterialTheme.colorScheme.tertiaryContainer
+    return remember(value, query, foreground, background) {
+        val start = if (query.isBlank()) -1 else value.indexOf(query, ignoreCase = true)
+        buildAnnotatedString {
+            append(value)
+            if (start >= 0) addStyle(SpanStyle(color = foreground, background = background), start, start + query.length)
         }
     }
 }

@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="backup_export_password_title">備份密碼</string>
+    <string name="backup_export_password_hint">加密 JSON 包含密碼歷史記錄。請設定至少 %1$d 個字元的備份密碼，還原時需要輸入。</string>
+    <string name="backup_restore_title">還原備份</string>
+    <string name="backup_restore_password_hint">輸入建立這個備份時設定的密碼。</string>
+    <string name="backup_full_csv_hint">保留備註、標籤和安全欄位。如需保留資料夾及密碼歷史記錄，請選擇加密 JSON。</string>
+    <string name="backup_continue">繼續</string>
+    <string name="backup_cancel">取消</string>
+</resources>

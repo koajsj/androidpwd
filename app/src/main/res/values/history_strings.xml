@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="history_title">历史密码</string>
+    <string name="history_summary">已保留 %1$d 个历史版本</string>
+    <string name="history_restore_failed">未恢复此历史密码，请确认该版本仍可读取。</string>
+    <string name="history_restored">已恢复历史密码</string>
+    <string name="history_already_current">与当前密码相同</string>
+    <string name="history_policy_failed">无法更新历史保留设置</string>
+    <string name="history_copied">已复制，剪贴板将在后台尽力清除</string>
+    <string name="history_confirm_title">恢复这个历史密码？</string>
+    <string name="history_policy">历史保留上限</string>
+    <string name="history_confirm_body">此版本将替换当前密码，当前密码会转入历史。</string>
+    <string name="history_policy_explanation">为每条凭据设置历史保留上限。下次密码更改时，该凭据超出上限的旧版本将被删除。</string>
+    <string name="history_policy_count">保留 %1$d 个版本</string>
+    <string name="history_policy_current">保留上限：%1$d 个版本</string>
+    <string name="history_read_failed">部分历史版本无法读取。仍可使用下方可读取的版本。</string>
+    <string name="history_empty">没有历史密码。</string>
+    <string name="history_hide">隐藏历史密码</string>
+    <string name="history_reveal">显示历史密码</string>
+    <string name="history_copy">复制历史密码</string>
+    <string name="history_restore">恢复密码</string>
+    <string name="history_close">关闭</string>
+    <string name="history_cancel">取消</string>
+</resources>

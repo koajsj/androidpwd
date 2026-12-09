@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="autofill_review_title">儲存自動填寫帳戶</string>
+    <string name="autofill_review_source">來源：%1$s</string>
+    <string name="autofill_review_account">帳戶：%1$s</string>
+    <string name="autofill_review_no_username">未提供用戶名稱</string>
+    <string name="autofill_review_no_vault">目前沒有可用的密碼庫。請取消，在首頁建立密碼庫後重新要求儲存。</string>
+    <string name="autofill_review_choose">請選擇要儲存到的密碼庫</string>
+    <string name="autofill_review_allow_update">允許更新所選密碼庫中唯一符合網站或應用程式、用戶名稱的密碼</string>
+    <string name="autofill_review_saved">已儲存到所選的密碼庫</string>
+    <string name="autofill_review_unknown">無法確認儲存結果。請先檢查密碼庫，不要重複儲存</string>
+    <string name="autofill_review_unavailable">暫存已失效，請重新要求系統儲存</string>
+    <string name="autofill_review_existing">此密碼庫已包含這個帳戶。請確認允許更新，或選擇其他密碼庫。</string>
+    <string name="autofill_review_ambiguous">此密碼庫中有多個相符帳戶。請選擇其他密碼庫或手動處理。</string>
+    <string name="autofill_review_missing">所選的密碼庫已不存在，請重新選擇。</string>
+    <string name="autofill_review_failed">無法儲存帳戶。請重試或取消本次要求。</string>
+    <string name="autofill_review_working">正在儲存…</string>
+    <string name="autofill_review_confirm">確認儲存</string>
+    <string name="autofill_review_discard">取消</string>
+</resources>

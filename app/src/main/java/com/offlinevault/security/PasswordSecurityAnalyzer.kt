@@ -15,6 +15,11 @@ enum class PasswordRiskType { WEAK_PASSWORD, REUSED_PASSWORD, STALE_PASSWORD }
 
 enum class SecurityLevel { LOW, MEDIUM, HIGH, CRITICAL }
 
+enum class WeakPasswordReason { EMPTY, COMMON, SHORT, LOW_STRENGTH }
+
+/** Independent, normalized score inputs. Record age and configuration never affect this score. */
+data class SecurityScoreComponents(val length: Int, val complexity: Int, val uniqueness: Int)
+
 /** A local finding. It never contains a plaintext password or a stable password hash. */
 data class PasswordRisk(
     val type: PasswordRiskType,
@@ -33,7 +38,10 @@ data class SecurityReport(
     val recommendations: List<String>,
     val weakCredentialIds: Set<String>,
     val reusedCredentialIds: Set<String>,
-    val staleCredentialIds: Set<String>
+    val staleCredentialIds: Set<String>,
+    val weakReasons: Map<String, WeakPasswordReason> = emptyMap(),
+    val reuseGroupSizes: Map<String, Int> = emptyMap(),
+    val components: SecurityScoreComponents = SecurityScoreComponents(0, 0, 0)
 ) {
     companion object {
         fun empty() = SecurityReport(
@@ -64,36 +72,54 @@ object PasswordSecurityAnalyzer {
     ): SecurityReport {
         if (candidates.isEmpty()) return SecurityReport.empty()
 
-        val weakIds = candidates
-            .filter {
-                it.passwordFingerprint.isNullOrBlank() ||
-                    it.isCommonWeakPassword ||
-                    it.strengthScore < WEAK_SCORE_BELOW
-            }
-            .mapTo(linkedSetOf()) { it.id }
-        val reusedIds = candidates
-            .filter { !it.passwordFingerprint.isNullOrBlank() }
-            .groupBy { it.passwordFingerprint }
-            .filterValues { it.size > 1 }
-            .values
-            .flatten()
-            .mapTo(linkedSetOf()) { it.id }
+        val weakReasons = linkedMapOf<String, WeakPasswordReason>()
+        val fingerprintCounts = hashMapOf<String, Int>()
+        val reuseGroupSizes = linkedMapOf<String, Int>()
         val staleCutoff = nowMillis - STALE_AFTER_DAYS * MILLIS_PER_DAY
-        val staleIds = candidates
-            .filter { it.updatedAt > 0L && it.updatedAt < staleCutoff }
-            .mapTo(linkedSetOf()) { it.id }
+        val staleIds = linkedSetOf<String>()
+        var lengthTotal = 0L
+        var complexityTotal = 0L
 
-        val lengthScore = candidates.map { lengthScore(it.passwordLength) }.average().toInt()
-        val complexityScore = candidates.map { complexityScore(it.characterClasses, it.isCommonWeakPassword) }
-            .average().toInt()
+        for (candidate in candidates) {
+            val fingerprint = candidate.passwordFingerprint
+            val missing = fingerprint.isNullOrBlank()
+            val weakReason = when {
+                missing -> WeakPasswordReason.EMPTY
+                candidate.isCommonWeakPassword -> WeakPasswordReason.COMMON
+                candidate.passwordLength < 8 -> WeakPasswordReason.SHORT
+                candidate.strengthScore < WEAK_SCORE_BELOW -> WeakPasswordReason.LOW_STRENGTH
+                else -> null
+            }
+            if (weakReason != null) weakReasons[candidate.id] = weakReason
+            if (!fingerprint.isNullOrBlank()) {
+                fingerprintCounts[fingerprint] = (fingerprintCounts[fingerprint] ?: 0) + 1
+            }
+            if (candidate.updatedAt > 0L && candidate.updatedAt < staleCutoff) staleIds += candidate.id
+            // Whitespace-only/missing passwords earn no composition points.
+            if (!missing) {
+                lengthTotal += lengthScore(candidate.passwordLength)
+                complexityTotal += complexityScore(candidate.characterClasses, candidate.isCommonWeakPassword)
+            }
+        }
         // Empty passwords are neither unique nor safe. Do not let a missing fingerprint inflate
         // the uniqueness component simply because it cannot be grouped with another password.
-        val uniqueNonEmptyCount = candidates.count {
-            !it.passwordFingerprint.isNullOrBlank() && it.id !in reusedIds
+        var uniqueNonEmptyCount = 0L
+        for (candidate in candidates) {
+            val fingerprint = candidate.passwordFingerprint ?: continue
+            when (val count = fingerprintCounts[fingerprint]) {
+                null -> Unit
+                1 -> uniqueNonEmptyCount++
+                else -> reuseGroupSizes[candidate.id] = count
+            }
         }
-        val uniquenessScore = uniqueNonEmptyCount * 100 / candidates.size
-        val totalScore = ((lengthScore * 30 + complexityScore * 30 + uniquenessScore * 20) / 80)
-            .coerceIn(0, 100)
+        val components = SecurityScoreComponents(
+            length = (lengthTotal / candidates.size).toInt(),
+            complexity = (complexityTotal / candidates.size).toInt(),
+            uniqueness = (uniqueNonEmptyCount * 100 / candidates.size).toInt()
+        )
+        val totalScore = (components.length * 30 + components.complexity * 30 + components.uniqueness * 20) / 80
+        val weakIds = weakReasons.keys.toSet()
+        val reusedIds = reuseGroupSizes.keys.toSet()
 
         val risks = buildList {
             if (weakIds.isNotEmpty()) add(
@@ -125,7 +151,10 @@ object PasswordSecurityAnalyzer {
             recommendations = risks.map { it.recommendation }.distinct(),
             weakCredentialIds = weakIds,
             reusedCredentialIds = reusedIds,
-            staleCredentialIds = staleIds
+            staleCredentialIds = staleIds,
+            weakReasons = weakReasons.toMap(),
+            reuseGroupSizes = reuseGroupSizes.toMap(),
+            components = components
         )
     }
 

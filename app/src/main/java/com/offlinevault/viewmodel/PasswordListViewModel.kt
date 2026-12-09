@@ -35,12 +35,14 @@ import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.Job
-import java.util.concurrent.atomic.AtomicBoolean
 import java.util.Locale
 
 /** List ordering options. Favorites always pin above these. */
 enum class SortOrder { UPDATED, TITLE, STRENGTH }
-enum class ListFilter { ALL, FAVORITES, WEAK }
+enum class ListFilter { ALL, FAVORITES, WEAK, RECENT }
+internal data class ListFolderFilter(val vaultId: String, val folderId: String?)
+
+private const val RECENT_CHANGE_WINDOW = 30L * 24L * 60L * 60L * 1000L
 
 @OptIn(ExperimentalCoroutinesApi::class, FlowPreview::class)
 class PasswordListViewModel(
@@ -81,11 +83,20 @@ class PasswordListViewModel(
     }
 
     private val mimakuId = MutableStateFlow("")
+    internal val currentVaultId = mimakuId.asStateFlow()
     private val chaxun = MutableStateFlow("")
-    private val biaoqianGuolv = MutableStateFlow<String?>(null)
+    private val biaoqianGuolv = MutableStateFlow<Set<String>>(emptySet())
+    private val folderSelection = MutableStateFlow<ListFolderFilter?>(null)
+    internal val activeFolder = folderSelection.asStateFlow()
+
+    internal fun filterFolder(vaultId: String, filter: Boolean, id: String?) {
+        if (mimakuId.value != vaultId) return
+        folderSelection.value = if (filter) ListFolderFilter(vaultId, id) else null
+        clearSelection()
+    }
 
     val sousuoChaxun: StateFlow<String> = chaxun.asStateFlow()
-    val dangqianBiaoqian: StateFlow<String?> = biaoqianGuolv.asStateFlow()
+    val activeTags = biaoqianGuolv.asStateFlow()
 
     private val _mimakuMingcheng = MutableStateFlow("")
     val mimakuMingcheng: StateFlow<String> = _mimakuMingcheng.asStateFlow()
@@ -96,7 +107,7 @@ class PasswordListViewModel(
             if (yichang is CancellationException) throw yichang
             emit(emptyList())
         }
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000, replayExpirationMillis = 0), emptyList())
 
     private val _cuowuXinxi = MutableStateFlow<String?>(null)
     val cuowuXinxi: StateFlow<String?> = _cuowuXinxi.asStateFlow()
@@ -115,6 +126,7 @@ class PasswordListViewModel(
     // rapid double-tap cannot create duplicate vaults or race a deletion against a rename.
     private var vaultMutationJob: Job? = null
     private var importJob: Job? = null
+    internal val isImporting: Boolean get() = importJob?.isActive == true
 
     init {
         viewModelScope.launch {
@@ -125,7 +137,8 @@ class PasswordListViewModel(
                     mimakuId.value = ""
                     _mimakuMingcheng.value = ""
                     chaxun.value = ""
-                    biaoqianGuolv.value = null
+                    biaoqianGuolv.value = emptySet()
+                    folderSelection.value = null
                     xuanzhong.value = emptySet()
                 }
             }
@@ -149,16 +162,24 @@ class PasswordListViewModel(
             // emission immediately replaces replayed decrypted metadata with an empty list.
             .shareIn(viewModelScope, SharingStarted.Eagerly, replay = 1)
 
+    private val listScope = combine(filter, folderSelection, mimakuId, ::Triple)
+
     val tiaomu: StateFlow<List<PasswordEntity>> =
-        combine(currentVaultRows, chaxunFangdou, biaoqianGuolv, paixu, filter) { rows, cxWen, biaoqian, sort, selectedFilter ->
-            // A tag and a typed query are independent filters.
+        combine(currentVaultRows, chaxunFangdou, biaoqianGuolv, paixu, listScope) {
+                rows, cxWen, selectedTags, sort, (selectedFilter, folder, vaultId) ->
             val query = cxWen.trim()
+            val recentCutoff = System.currentTimeMillis() - RECENT_CHANGE_WINDOW
             rows.asSequence()
-                .filter { selectedFilter == ListFilter.ALL ||
-                    selectedFilter == ListFilter.FAVORITES && it.favorite ||
-                    selectedFilter == ListFilter.WEAK && it.strengthScore < 40 }
-                .filter { item -> biaoqian == null || item.hasTag(biaoqian) }
-                .filter { item -> query.isEmpty() || item.matchesQuery(query) }
+                .filter { it.vaultId == vaultId && (folder == null || it.folderId == folder.folderId) }
+                .filter { item ->
+                    when (selectedFilter) {
+                        ListFilter.ALL -> true
+                        ListFilter.FAVORITES -> item.favorite
+                        ListFilter.WEAK -> item.strengthScore < 40
+                        ListFilter.RECENT -> item.updatedAt >= recentCutoff
+                    }
+                }
+                .filter { it.matchesFilters(query, selectedTags) }
                 .toList()
                 .let { sortItems(it, sort) }
             }
@@ -175,18 +196,21 @@ class PasswordListViewModel(
     private fun sortItems(list: List<PasswordEntity>, order: SortOrder): List<PasswordEntity> {
         val base = when (order) {
             SortOrder.UPDATED -> compareByDescending<PasswordEntity> { it.updatedAt }
-            SortOrder.TITLE -> compareBy<PasswordEntity> { it.title.lowercase(Locale.ROOT) }
+            SortOrder.TITLE -> Comparator<PasswordEntity> { left, right -> left.title.compareTo(right.title, ignoreCase = true) }
             SortOrder.STRENGTH -> compareBy<PasswordEntity> { it.strengthScore }
         }
         return list.sortedWith(compareByDescending<PasswordEntity> { it.favorite }.then(base))
     }
 
-    private fun PasswordEntity.hasTag(tag: String): Boolean =
-        TagCodec.decode(tags).any { it.equals(tag, ignoreCase = true) }
+    private fun PasswordEntity.matchesFilters(query: String, selectedTags: Set<String>): Boolean {
+        val matchesMetadata = query.isEmpty() || title.contains(query, ignoreCase = true) ||
+            username.contains(query, ignoreCase = true) || url.contains(query, ignoreCase = true)
+        if (matchesMetadata && selectedTags.isEmpty()) return true
 
-    private fun PasswordEntity.matchesQuery(query: String): Boolean =
-        title.contains(query, ignoreCase = true) || username.contains(query, ignoreCase = true) ||
-            url.contains(query, ignoreCase = true) || TagCodec.decode(tags).any { it.contains(query, ignoreCase = true) }
+        val itemTags = TagCodec.decode(tags)
+        return selectedTags.all { selected -> itemTags.any { it.equals(selected, ignoreCase = true) } } &&
+            (matchesMetadata || itemTags.any { it.contains(query, ignoreCase = true) })
+    }
 
     // ---- Selection (batch operations) ----
     private val xuanzhong = MutableStateFlow<Set<String>>(emptySet())
@@ -201,6 +225,12 @@ class PasswordListViewModel(
     }
 
     fun clearSelection() { xuanzhong.value = emptySet() }
+
+    fun selectVisible() {
+        if (batchJob?.isActive == true) return
+        val vaultId = mimakuId.value
+        xuanzhong.value = tiaomu.value.asSequence().filter { it.vaultId == vaultId }.map { it.id }.toSet()
+    }
 
     fun deleteSelected(onResult: (Boolean, Int) -> Unit) {
         if (batchJob?.isActive == true) return
@@ -245,7 +275,7 @@ class PasswordListViewModel(
                 SessionManager.requireActiveSession(generation)
                 val count = withContext(Dispatchers.Default) {
                     SessionManager.requireActiveSession(generation)
-                    mimaCangku.updateMany(vaultId, ids, favorite, tags?.let { TagCodec.normalize(it.lines()) })
+                    mimaCangku.updateMany(vaultId, ids, favorite, tags?.lines())
                 }
                 SessionManager.withActiveSessionNow(generation) {
                     xuanzhong.value = emptySet()
@@ -297,8 +327,8 @@ class PasswordListViewModel(
                 // now-invisible filter instead of leaving the user on an empty list with no chip
                 // available to clear it.
                 val selected = biaoqianGuolv.value
-                if (selected != null && availableTags.none { it.equals(selected, ignoreCase = true) }) {
-                    biaoqianGuolv.value = null
+                biaoqianGuolv.value = selected.filterTo(mutableSetOf()) { tag ->
+                    availableTags.any { it.equals(tag, ignoreCase = true) }
                 }
             }
             .catch { yichang ->
@@ -343,7 +373,8 @@ class PasswordListViewModel(
                 SessionManager.withActiveSessionNow(generation) {
                     mimakuId.value = vault.id
                     _mimakuMingcheng.value = vault.name
-                    biaoqianGuolv.value = null
+                    biaoqianGuolv.value = emptySet()
+                    folderSelection.value = null
                     xuanzhong.value = emptySet()
                 }
             } catch (e: CancellationException) {
@@ -377,7 +408,8 @@ class PasswordListViewModel(
                 SessionManager.withActiveSessionNow(generation) {
                     mimakuId.value = vault.id
                     _mimakuMingcheng.value = vault.name
-                    biaoqianGuolv.value = null
+                    biaoqianGuolv.value = emptySet()
+                    folderSelection.value = null
                     xuanzhong.value = emptySet()
                     onResult(true, null)
                 }
@@ -456,7 +488,8 @@ class PasswordListViewModel(
                         SessionManager.withActiveSessionNow(generation) {
                             mimakuId.value = result.fallbackVault.id
                             _mimakuMingcheng.value = result.fallbackVault.name
-                            biaoqianGuolv.value = null
+                            biaoqianGuolv.value = emptySet()
+                            folderSelection.value = null
                             xuanzhong.value = emptySet()
                             onResult(true, null)
                         }
@@ -481,12 +514,11 @@ class PasswordListViewModel(
     /** Current vault id, or empty if not loaded yet. */
     fun dangqianMimakuId(): String = mimakuId.value
 
-    fun yulanJsonDaoru(neirong: String, mima: String, huidiao: (ImportPreviewPayload) -> Unit) {
-        val generation = SessionManager.sessionGeneration
+    fun yulanJsonDaoru(neirong: String, mima: String, generation: Long, huidiao: (ImportPreviewPayload) -> Unit) {
         viewModelScope.launch {
             val jieguo = try {
                 ImportPreviewPayload(
-                    preview = withContext(Dispatchers.Default) { beifenGuanli.previewJsonBackup(neirong, mima) }
+                    preview = withContext(Dispatchers.Default) { beifenGuanli.previewJsonBackup(neirong, mima, generation) }
                 )
             } catch (e: CancellationException) {
                 throw e
@@ -497,12 +529,11 @@ class PasswordListViewModel(
         }
     }
 
-    fun yulanCsvDaoru(neirong: String, mubiao: String, huidiao: (ImportPreviewPayload) -> Unit) {
-        val generation = SessionManager.sessionGeneration
+    fun yulanCsvDaoru(neirong: String, mubiao: String, generation: Long, huidiao: (ImportPreviewPayload) -> Unit) {
         viewModelScope.launch {
             val jieguo = try {
                 ImportPreviewPayload(
-                    preview = withContext(Dispatchers.Default) { beifenGuanli.previewChromeCsv(neirong, mubiao) }
+                    preview = withContext(Dispatchers.Default) { beifenGuanli.previewChromeCsv(neirong, mubiao, generation) }
                 )
             } catch (e: CancellationException) {
                 throw e
@@ -518,70 +549,55 @@ class PasswordListViewModel(
     fun daoruJson(
         neirong: String,
         mima: String,
+        generation: Long,
         celue: ImportConflictStrategy = ImportConflictStrategy.SKIP,
         huidiao: (ImportResult) -> Unit
     ) {
-        if (importJob?.isActive == true) return
+        if (isImporting) return
         importJob = viewModelScope.launch {
-            val generation = SessionManager.sessionGeneration
-            val completed = AtomicBoolean(false)
             val jieguo = try {
                 withContext(Dispatchers.Default) {
-                    beifenGuanli.importJsonBackup(neirong, mima, celue, generation).also { completed.set(true) }
+                    beifenGuanli.importJsonBackup(neirong, mima, celue, generation)
                 }
             } catch (e: CancellationException) {
-                // The acknowledgement can be lost at the dispatcher boundary; never replay.
-                beifenGuanli.requireImportResultReview(generation)
-                publishForSession(generation) {
-                    _cuowuXinxi.value = if (completed.get()) "导入已返回结果，请核对列表，不要重复导入" else "导入结果未确认，请核对列表，不要重复导入"
-                }
                 throw e
             } catch (e: DatabaseWriteOutcomeException) {
-                beifenGuanli.requireImportResultReview(generation)
                 ImportResult(0, 0, 0, listOf(requireNotNull(e.message)))
             } catch (_: Exception) {
                 ImportResult(0, 0, 0, listOf("导入失败，请检查文件后重试"))
             }
-            publishForSession(generation) {
-                huidiao(jieguo)
-                beifenGuanli.acknowledgeImportResult(jieguo)
-            }
+            publishForSession(generation) { huidiao(jieguo) }
         }
     }
 
     fun daoruCsv(
         neirong: String,
         mubiao: String,
+        generation: Long,
         celue: ImportConflictStrategy = ImportConflictStrategy.SKIP,
         huidiao: (ImportResult) -> Unit
     ) {
-        if (importJob?.isActive == true) return
+        if (isImporting) return
         importJob = viewModelScope.launch {
-            val generation = SessionManager.sessionGeneration
-            val completed = AtomicBoolean(false)
             val jieguo = try {
                 withContext(Dispatchers.Default) {
-                    beifenGuanli.importChromeCsv(neirong, mubiao, celue, generation).also { completed.set(true) }
+                    beifenGuanli.importChromeCsv(neirong, mubiao, celue, generation)
                 }
             } catch (e: CancellationException) {
-                // The acknowledgement can be lost at the dispatcher boundary; never replay.
-                beifenGuanli.requireImportResultReview(generation)
-                publishForSession(generation) {
-                    _cuowuXinxi.value = if (completed.get()) "导入已返回结果，请核对列表，不要重复导入" else "导入结果未确认，请核对列表，不要重复导入"
-                }
                 throw e
             } catch (e: DatabaseWriteOutcomeException) {
-                beifenGuanli.requireImportResultReview(generation)
                 ImportResult(0, 0, 0, listOf(requireNotNull(e.message)))
             } catch (_: Exception) {
                 ImportResult(0, 0, 0, listOf("导入失败，请检查文件后重试"))
             }
-            publishForSession(generation) {
-                huidiao(jieguo)
-                beifenGuanli.acknowledgeImportResult(jieguo)
-            }
+            publishForSession(generation) { huidiao(jieguo) }
         }
     }
+
+    internal suspend fun pendingImportReview(generation: Long) = beifenGuanli.pendingImportReview(generation)
+
+    internal suspend fun confirmImportReviewed(receipt: String, generation: Long) =
+        beifenGuanli.confirmImportReviewed(receipt, generation)
 
     fun qingchuCuowu() {
         _cuowuXinxi.value = null
@@ -594,7 +610,15 @@ class PasswordListViewModel(
 
     fun qiehuanBiaoqian(biaoqian: String) {
         val current = biaoqianGuolv.value
-        biaoqianGuolv.value = if (current?.equals(biaoqian, ignoreCase = true) == true) null else biaoqian
+        val selected = current.firstOrNull { it.equals(biaoqian, ignoreCase = true) }
+        biaoqianGuolv.value = if (selected == null) current + biaoqian else current - selected
         xuanzhong.value = emptySet()
+    }
+
+    fun clearSearchFilters() {
+        shezhiChaxun("")
+        biaoqianGuolv.value = emptySet()
+        folderSelection.value = null
+        setFilter(ListFilter.ALL)
     }
 }

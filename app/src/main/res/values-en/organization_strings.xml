@@ -1,0 +1,41 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="organization_cancel">Cancel</string>
+    <string name="organization_close">Close</string>
+    <string name="folder_title">Manage folders</string>
+    <string name="folder_all_items">All entries</string>
+    <string name="folder_unfiled">Unfiled</string>
+    <string name="folder_filter_label">Folders · %1$s</string>
+    <string name="folder_empty">No folders yet. Create one to organize your entries.</string>
+    <string name="folder_create">New folder</string>
+    <string name="folder_rename">Rename folder</string>
+    <string name="folder_delete">Delete folder</string>
+    <string name="folder_rename_named">Rename %1$s</string>
+    <string name="folder_delete_named">Delete %1$s</string>
+    <string name="folder_delete_confirmation">Delete “%1$s”? Its entries will become unfiled. No entries will be deleted.</string>
+    <string name="folder_name">Folder name</string>
+    <string name="folder_duplicate">A folder with this name already exists in this vault.</string>
+    <string name="folder_mutation_failed">Folder change not completed. Check the current vault.</string>
+    <string name="folder_result_uncertain">Folder change unconfirmed. Check the list before trying again.</string>
+    <string name="folder_load_retry">Could not load folders. Retry</string>
+    <string name="folder_save">Save</string>
+    <string name="folder_saving">Working…</string>
+    <string name="move_action">Move selected</string>
+    <string name="move_title">Move selected entries (%1$d)</string>
+    <string name="move_sources">Source vaults</string>
+    <string name="move_source_count">%1$s (%2$d selected)</string>
+    <string name="move_destination">Destination vault and folder</string>
+    <string name="move_change_vault">Vault: %1$s · Change</string>
+    <string name="move_confirm">Confirm move</string>
+    <string name="move_in_progress">Moving…</string>
+    <string name="move_cross_vault_hint">Cross-vault entries are re-encrypted in the destination before their source is removed. History and secure fields are retained.</string>
+    <string name="move_conflict">A selected account matches another entry for the same site or app. Nothing was moved. Choose another vault or change the selection.</string>
+    <string name="move_failed">Move failed. No partial changes were kept. Check that the entries and destination still exist.</string>
+    <string name="move_result_uncertain">Move outcome unconfirmed. Check both vaults before trying again.</string>
+    <string name="move_done">Entries moved: %1$d</string>
+    <string name="move_no_changes">The selected entries are already there</string>
+    <string name="move_limit">Select up to %1$d entries per move.</string>
+    <string name="backup_folder_preview">Folders: %1$d total, %2$d new</string>
+    <string name="backup_empty_organization">No password entries. New vaults: %1$d; new folders: %2$d.</string>
+    <string name="backup_folders_created">New folders restored: %1$d</string>
+</resources>

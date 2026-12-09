@@ -1,0 +1,30 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="vault_search_title">跨密码库搜索</string>
+    <string name="vault_search_back">返回</string>
+    <string name="vault_search_query">标题、账号、网址或标签</string>
+    <string name="vault_search_tag">按完整标签筛选</string>
+    <string name="vault_search_all">全部密码库</string>
+    <string name="vault_search_current">当前密码库</string>
+    <string name="vault_search_any">全部项目</string>
+    <string name="vault_search_favorite">收藏</string>
+    <string name="vault_search_recent_added">最近 30 天添加</string>
+    <string name="vault_search_recent_updated">最近 30 天修改</string>
+    <string name="vault_search_loading">正在搜索</string>
+    <string name="vault_search_failed">无法读取搜索数据</string>
+    <string name="vault_search_retry">重试</string>
+    <string name="vault_search_empty">没有匹配的项目</string>
+    <string name="vault_search_count">找到 %1$d 项</string>
+    <string name="vault_search_limited">仅显示前 %1$d 项，可缩小搜索范围。</string>
+    <string name="vault_search_unreadable">另有 %1$d 项资料无法读取。</string>
+    <string name="vault_search_unnamed">未命名</string>
+    <string name="vault_search_select">多选</string>
+    <string name="vault_search_cancel_selection">取消多选</string>
+    <string name="vault_search_selected">已选 %1$d 项</string>
+    <string name="vault_search_batch_favorite">收藏所选</string>
+    <string name="vault_search_batch_unfavorite">取消所选收藏</string>
+    <string name="vault_search_batch_done">已更新 %1$d 项收藏状态</string>
+    <string name="vault_search_batch_failed">未能修改收藏状态，请重新选择。</string>
+    <string name="vault_search_batch_committed">修改已提交，刷新后请核对收藏状态。</string>
+    <string name="vault_search_batch_uncertain">提交结果未确认，请在刷新后核对，不要直接重试。</string>
+</resources>

@@ -2,6 +2,7 @@ package com.offlinevault.data.repository
 
 import com.offlinevault.security.SessionManager
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -58,14 +59,19 @@ internal object DatabaseWriteGate {
             return withWrite {
                 val generation = checkNotNull(coroutineContext[Ownership]).generation
                 if (coroutineContext[TransactionOwnership] != null) {
-                    return@withWrite SessionManager.withActiveSession { block() }
+                    return@withWrite SessionManager.withActiveSession(generation) { block() }
                 }
                 SessionManager.withDatabaseWrite(generation) {
                     val result = transaction {
                         withContext(TransactionOwnership()) {
                             bodyEntered = true
                             try {
-                                SessionManager.withActiveSession { block() }
+                                SessionManager.withActiveSession(generation) {
+                                    coroutineContext.ensureActive()
+                                    // A final DAO can return without suspending; leave Room's
+                                    // body by throwing if it was canceled before commit.
+                                    block().also { coroutineContext.ensureActive() }
+                                }
                             } catch (e: Exception) {
                                 val abort = if (e is CancellationException) BodyCancellation(e) else BodyFailure(e)
                                 bodyAbort = abort

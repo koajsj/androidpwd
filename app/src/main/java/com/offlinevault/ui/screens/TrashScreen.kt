@@ -3,6 +3,8 @@ package com.offlinevault.ui.screens
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.res.vectorResource
 import com.offlinevault.R
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -17,6 +19,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -29,6 +32,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -36,6 +40,9 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalResources
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -53,10 +60,26 @@ fun TrashScreen(
     onBack: () -> Unit
 ) {
     val items by viewModel.items.collectAsStateWithLifecycle()
+    val busy by viewModel.busy.collectAsStateWithLifecycle()
+    val resources = LocalResources.current
     val snackbar = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
     var confirmEmpty by remember { mutableStateOf(false) }
     var confirmDelete by remember { mutableStateOf<PasswordEntity?>(null) }
+    var selecting by remember { mutableStateOf(false) }
+    var selection by remember { mutableStateOf(emptySet<String>()) }
+    var pendingRestore by remember { mutableStateOf<Set<String>?>(null) }
+
+    fun exitSelection() {
+        selecting = false
+        selection = emptySet()
+    }
+    BackHandler(enabled = selecting) { if (!busy) exitSelection() }
+    LaunchedEffect(items) {
+        val visible = items.mapTo(HashSet()) { it.id }
+        selection = selection.intersect(visible)
+        if (visible.isEmpty()) exitSelection()
+    }
 
     fun toast(msg: String) = scope.launch { snackbar.showSnackbar(msg) }
 
@@ -67,13 +90,21 @@ fun TrashScreen(
             TopAppBar(
                 title = { Text("回收站", fontWeight = FontWeight.Bold) },
                 navigationIcon = {
-                    IconButton(onClick = onBack) {
+                    IconButton(onClick = { if (selecting) exitSelection() else onBack() }, enabled = !busy) {
                         Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "返回")
                     }
                 },
                 actions = {
-                    if (items.isNotEmpty()) {
-                        TextButton(onClick = { confirmEmpty = true }) {
+                    if (selecting) {
+                        TextButton(
+                            onClick = { pendingRestore = selection },
+                            enabled = !busy && selection.isNotEmpty()
+                        ) { Text(stringResource(R.string.trash_restore_selection)) }
+                    } else if (items.isNotEmpty()) {
+                        TextButton(onClick = { selecting = true }, enabled = !busy) {
+                            Text(stringResource(R.string.trash_select))
+                        }
+                        TextButton(onClick = { confirmEmpty = true }, enabled = !busy) {
                             Text("清空", color = MaterialTheme.colorScheme.error)
                         }
                     }
@@ -98,6 +129,13 @@ fun TrashScreen(
                 modifier = Modifier.padding(vertical = 12.dp)
             )
 
+            if (selecting) {
+                TextButton(
+                    onClick = { selection = items.mapTo(HashSet()) { it.id } },
+                    enabled = !busy && selection.size < items.size
+                ) { Text(stringResource(R.string.list_select_visible)) }
+            }
+
             if (items.isEmpty()) {
                 Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                     Text("回收站是空的", color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -107,6 +145,9 @@ fun TrashScreen(
                     items(items, key = { it.id }) { item ->
                         TrashRow(
                             item = item,
+                            selected = if (selecting) item.id in selection else null,
+                            enabled = !busy,
+                            onToggleSelected = { checked -> selection = if (checked) selection + item.id else selection - item.id },
                             onRestore = {
                                 viewModel.restore(item.id) { ok, message ->
                                     toast(if (ok) "已恢复" else message ?: "恢复失败")
@@ -119,6 +160,28 @@ fun TrashScreen(
                 }
             }
         }
+    }
+
+    pendingRestore?.let { ids ->
+        AlertDialog(
+            onDismissRequest = { pendingRestore = null },
+            title = { Text(stringResource(R.string.trash_restore_title, ids.size)) },
+            text = { Text(stringResource(R.string.trash_restore_explanation)) },
+            confirmButton = {
+                TextButton(onClick = {
+                    pendingRestore = null
+                    exitSelection()
+                    viewModel.restoreSelected(ids) { count, message ->
+                        toast(when {
+                            count == null -> message ?: "恢复失败"
+                            count == 0 -> resources.getString(R.string.trash_restore_empty)
+                            else -> resources.getString(R.string.trash_restore_success, count)
+                        })
+                    }
+                }, enabled = !busy) { Text(stringResource(R.string.trash_confirm_restore)) }
+            },
+            dismissButton = { TextButton(onClick = { pendingRestore = null }) { Text("取消") } }
+        )
     }
 
     confirmDelete?.let { target ->
@@ -153,9 +216,22 @@ fun TrashScreen(
 }
 
 @Composable
-private fun TrashRow(item: PasswordEntity, onRestore: () -> Unit, onDelete: () -> Unit) {
+private fun TrashRow(
+    item: PasswordEntity,
+    selected: Boolean?,
+    enabled: Boolean,
+    onToggleSelected: (Boolean) -> Unit,
+    onRestore: () -> Unit,
+    onDelete: () -> Unit
+) {
     SectionCard {
-        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        val rowModifier = if (selected == null) Modifier else Modifier.toggleable(
+            value = selected, enabled = enabled, role = Role.Checkbox, onValueChange = onToggleSelected
+        )
+        Row(rowModifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            if (selected != null) {
+                Checkbox(checked = selected, onCheckedChange = null, enabled = enabled, modifier = Modifier.padding(end = 12.dp))
+            }
             Column(Modifier.weight(1f)) {
                 Text(
                     item.title.ifBlank { "无标题" },
@@ -176,11 +252,13 @@ private fun TrashRow(item: PasswordEntity, onRestore: () -> Unit, onDelete: () -
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
-            IconButton(onClick = onRestore) {
-                Icon(ImageVector.vectorResource(R.drawable.ic_restore_from_trash), contentDescription = "恢复", tint = MaterialTheme.colorScheme.primary)
-            }
-            IconButton(onClick = onDelete) {
-                Icon(ImageVector.vectorResource(R.drawable.ic_delete_forever), contentDescription = "永久删除", tint = MaterialTheme.colorScheme.error)
+            if (selected == null) {
+                IconButton(onClick = onRestore, enabled = enabled) {
+                    Icon(ImageVector.vectorResource(R.drawable.ic_restore_from_trash), contentDescription = "恢复", tint = MaterialTheme.colorScheme.primary)
+                }
+                IconButton(onClick = onDelete, enabled = enabled) {
+                    Icon(ImageVector.vectorResource(R.drawable.ic_delete_forever), contentDescription = "永久删除", tint = MaterialTheme.colorScheme.error)
+                }
             }
         }
     }

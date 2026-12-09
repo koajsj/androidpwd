@@ -100,14 +100,25 @@ class PasswordDetailViewModel(
     // unless the user explicitly opens the history view.
     private val _history = MutableStateFlow<List<PasswordHistoryItem>>(emptyList())
     val history: StateFlow<List<PasswordHistoryItem>> = _history.asStateFlow()
+    private val _historyLoading = MutableStateFlow(false)
+    val historyLoading = _historyLoading.asStateFlow()
+    private val _historyReadFailed = MutableStateFlow(false)
+    val historyReadFailed = _historyReadFailed.asStateFlow()
+    private val _historyUpdating = MutableStateFlow(false)
+    val historyUpdating = _historyUpdating.asStateFlow()
+    val historyKeep = passwordRepository.historyKeepFlow.stateIn(
+        viewModelScope, SharingStarted.WhileSubscribed(5000), null
+    )
     private var historyJob: Job? = null
+    private var historyRequest = 0L
+    private var historyUpdateJob: Job? = null
+    private var detailGeneration: Long? = null
 
     init {
         viewModelScope.launch {
-            SessionManager.unlocked.collect { unlocked ->
-                if (!unlocked) {
-                    historyJob?.cancel()
-                    _history.value = emptyList()
+            SessionManager.activeGeneration.collect { generation ->
+                if (generation == null || generation != detailGeneration) {
+                    clearHistory()
                     _item.value = null
                     id.value = null
                     _error.value = null
@@ -117,21 +128,25 @@ class PasswordDetailViewModel(
     }
 
     fun load(passwordId: String) {
-        if (id.value != passwordId) {
-            historyJob?.cancel()
-            _history.value = emptyList()
+        val generation = SessionManager.activeGeneration.value ?: return
+        if (id.value != passwordId || detailGeneration != generation) {
+            clearHistory()
             _item.value = null
         }
+        detailGeneration = generation
         _error.value = null
         id.value = passwordId
     }
 
     fun loadHistory() {
         val pid = id.value ?: return
-        if (historyJob?.isActive == true) return
+        if (historyJob?.isActive == true || _historyUpdating.value) return
+        val generation = detailGeneration ?: return
+        val request = ++historyRequest
+        _historyLoading.value = true
+        _historyReadFailed.value = false
         historyJob = viewModelScope.launch {
             try {
-                val generation = SessionManager.requireActiveSession()
                 val result = withContext(Dispatchers.Default) {
                     SessionManager.withActiveSession {
                         SessionManager.requireActiveSession(generation)
@@ -139,25 +154,87 @@ class PasswordDetailViewModel(
                     }
                 }
                 SessionManager.withActiveSessionNow(generation) {
-                    if (id.value == pid) _history.value = result
+                    if (id.value == pid && request == historyRequest) _history.value = result
                 }
             } catch (e: CancellationException) {
                 throw e
+            } catch (_: VaultLockedException) {
+                if (request == historyRequest) _history.value = emptyList()
             } catch (_: Exception) {
-                _history.value = emptyList()
+                if (request == historyRequest) {
+                    _history.value = emptyList()
+                    _historyReadFailed.value = true
+                }
+            } finally {
+                if (request == historyRequest) _historyLoading.value = false
             }
         }
     }
 
     /** Drops decrypted history from memory when the history view closes. */
     fun clearHistory() {
+        historyRequest++
         historyJob?.cancel()
         historyJob = null
         _history.value = emptyList()
+        _historyLoading.value = false
+        _historyReadFailed.value = false
+    }
+
+    fun restoreHistory(historyId: String, onResult: (Boolean?, String?) -> Unit) {
+        val pid = id.value ?: return
+        if (_history.value.none { it.id == historyId }) return
+        runHistoryUpdate(onResult) { generation ->
+            passwordRepository.restoreHistory(pid, historyId, generation)
+        }
+    }
+
+    fun changeHistoryKeep(value: Int, onResult: (Boolean?, String?) -> Unit) {
+        runHistoryUpdate(onResult) { generation ->
+            passwordRepository.setHistoryKeep(value, generation)
+            true
+        }
+    }
+
+    private fun runHistoryUpdate(
+        onResult: (Boolean?, String?) -> Unit,
+        action: suspend (Long) -> Boolean
+    ) {
+        if (_historyUpdating.value || historyUpdateJob?.isActive == true || deleteJob?.isActive == true) return
+        val generation = detailGeneration ?: return
+        val pid = id.value ?: return
+        _historyUpdating.value = true
+        historyUpdateJob = viewModelScope.launch {
+            fun publish(changed: Boolean?, message: String?) {
+                if (id.value != pid) return
+                try {
+                    SessionManager.withActiveSessionNow(generation) { onResult(changed, message) }
+                } catch (_: VaultLockedException) {
+                    // A late result may not reach the previous screen or the subsequent session.
+                }
+            }
+            try {
+                val changed = withContext(Dispatchers.IO) {
+                    SessionManager.requireActiveSession(generation)
+                    action(generation)
+                }
+                publish(changed, null)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: DatabaseWriteOutcomeException) {
+                publish(null, e.message)
+            } catch (_: VaultLockedException) {
+                // The replaced/locked session must not receive this result.
+            } catch (_: Exception) {
+                publish(null, null)
+            } finally {
+                _historyUpdating.value = false
+            }
+        }
     }
 
     fun delete(onResult: (Boolean, String?) -> Unit) {
-        if (deleteJob?.isActive == true) return
+        if (deleteJob?.isActive == true || _historyUpdating.value) return
         val pid = id.value ?: return onResult(true, null)
         deleteJob = viewModelScope.launch {
             val generation = SessionManager.sessionGeneration

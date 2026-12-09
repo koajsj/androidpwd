@@ -1,11 +1,11 @@
 package com.offlinevault.security
 
+import android.security.keystore.KeyPermanentlyInvalidatedException
 import com.offlinevault.data.preferences.SecurityPreferences
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
-import java.security.InvalidKeyException
 import java.security.MessageDigest
 import javax.crypto.AEADBadTagException
 import javax.crypto.Cipher
@@ -555,8 +555,8 @@ class KeyManager(
         biometricEnableAuthorization = null
         val cipher = try {
             KeystoreManager.encryptCipher()
-        } catch (_: InvalidKeyException) {
-            // Only an unusable key may be replaced; cancelling a prompt never deletes a valid key.
+        } catch (_: KeyPermanentlyInvalidatedException) {
+            // Authentication/provider errors are not proof that this key has been revoked.
             KeystoreManager.recreateBiometricEncryptCipher()
         }
         SessionManager.withActiveSessionNow(generation) {

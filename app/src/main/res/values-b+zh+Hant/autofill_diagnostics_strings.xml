@@ -1,0 +1,31 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="autofill_diag_title">自動填寫診斷</string>
+    <string name="autofill_diag_privacy">啟用後，在其他應用程式嘗試填寫或儲存，再回到這裡查看。只在目前的處理程序中保留結果類型，不記錄目標、帳號或密碼。</string>
+    <string name="autofill_diag_start">啟用診斷</string>
+    <string name="autofill_diag_stop">停用並清除</string>
+    <string name="autofill_diag_clear">清除結果</string>
+    <string name="autofill_diag_not_observed">尚未觀察到結果</string>
+    <string name="autofill_diag_latest_fill">填寫請求：%1$s</string>
+    <string name="autofill_diag_latest_picker">帳號選擇器：%1$s</string>
+    <string name="autofill_diag_latest_save">儲存請求：%1$s</string>
+    <string name="autofill_diag_no_structure">系統未提供表單結構</string>
+    <string name="autofill_diag_form_rejected">無法確認表單或目標</string>
+    <string name="autofill_diag_no_fields">未識別可填寫的欄位</string>
+    <string name="autofill_diag_locked">密碼庫已鎖定，未提供帳號選擇器</string>
+    <string name="autofill_diag_picker_prepared">已準備帳號選擇器，是否顯示由系統決定</string>
+    <string name="autofill_diag_response_failed">無法產生系統填寫回應</string>
+    <string name="autofill_diag_exact_available">找到可用的完全相符項目</string>
+    <string name="autofill_diag_multiple">找到多個完全相符項目，請選擇要填寫的帳號</string>
+    <string name="autofill_diag_no_exact_result">未找到可用的完全相符項目</string>
+    <string name="autofill_diag_read_failed">無法讀取候選帳號</string>
+    <string name="autofill_diag_form_changed">表單與原本的儲存請求不一致</string>
+    <string name="autofill_diag_duplicate">已處理這個儲存請求</string>
+    <string name="autofill_diag_staging_failed">無法安全暫存請求</string>
+    <string name="autofill_diag_staged">已暫存；此結果不代表已寫入密碼庫</string>
+    <string name="autofill_diag_saved">已儲存至所選密碼庫</string>
+    <string name="autofill_diag_commit_unknown">提交結果未確認，請先在密碼庫中核對</string>
+    <string name="autofill_diag_review_needs_action">未完成儲存，請查看確認畫面的提示</string>
+    <string name="autofill_diag_unavailable">無法再使用這次暫存</string>
+    <string name="autofill_diag_discarded">已放棄這次暫存</string>
+</resources>

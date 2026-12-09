@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="autofill_review_title">Save autofill credential</string>
+    <string name="autofill_review_source">Source: %1$s</string>
+    <string name="autofill_review_account">Account: %1$s</string>
+    <string name="autofill_review_no_username">No username provided</string>
+    <string name="autofill_review_no_vault">No vault is available. Cancel, create a vault, and request to save again.</string>
+    <string name="autofill_review_choose">Choose a destination vault</string>
+    <string name="autofill_review_allow_update">Allow updating the password of a single matching site or app and username in this vault</string>
+    <string name="autofill_review_saved">Saved to the selected vault</string>
+    <string name="autofill_review_unknown">Save outcome could not be confirmed. Check the vault before saving again.</string>
+    <string name="autofill_review_unavailable">This request is no longer available. Ask the system to save it again.</string>
+    <string name="autofill_review_existing">This account already exists in this vault. Allow the update or choose another vault.</string>
+    <string name="autofill_review_ambiguous">Multiple accounts match in this vault. Choose another vault or update the account manually.</string>
+    <string name="autofill_review_missing">The selected vault no longer exists. Choose another.</string>
+    <string name="autofill_review_failed">Could not save the account. Try again or discard this request.</string>
+    <string name="autofill_review_working">Saving…</string>
+    <string name="autofill_review_confirm">Confirm save</string>
+    <string name="autofill_review_discard">Discard</string>
+</resources>

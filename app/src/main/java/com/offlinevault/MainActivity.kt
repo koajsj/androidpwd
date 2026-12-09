@@ -37,8 +37,13 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.rememberNavController
+import androidx.navigation.NavType
+import androidx.navigation.navArgument
+import com.offlinevault.autofill.PendingAutofillSaveReview
 import com.offlinevault.security.LockGuard
 import com.offlinevault.security.SessionManager
+import com.offlinevault.security.VaultLockedException
+import com.offlinevault.ui.components.ImportReviewCache
 import com.offlinevault.ui.components.setScreenshotProtection
 import com.offlinevault.ui.screens.PasswordDetailScreen
 import com.offlinevault.ui.screens.PasswordEditScreen
@@ -47,6 +52,8 @@ import com.offlinevault.ui.screens.PasswordListScreen
 import com.offlinevault.ui.screens.RecoverScreen
 import com.offlinevault.ui.screens.SettingsScreen
 import com.offlinevault.ui.screens.SetupScreen
+import com.offlinevault.ui.screens.TotpScreen
+import com.offlinevault.ui.screens.VaultSearchScreen
 import com.offlinevault.ui.screens.TrashScreen
 import com.offlinevault.ui.screens.UnlockScreen
 import com.offlinevault.ui.theme.OfflineVaultTheme
@@ -241,6 +248,7 @@ class MainActivity : FragmentActivity() {
 @Composable
 private fun AppRoot() {
     val activity = LocalContext.current as FragmentActivity
+    val app = activity.application as OfflineVaultApp
     val authVm: AuthViewModel = viewModel(factory = ViewModelFactory.Factory)
     val settingsVm: SettingsViewModel = viewModel(factory = ViewModelFactory.Factory)
 
@@ -379,11 +387,14 @@ private fun AppRoot() {
                 // sensitive navigation tree when the in-memory session identity has changed.
                 key(generation) {
                     MainNavHost(
+                        app = app,
+                        generation = generation,
                         clipboardSeconds = clipboardSeconds,
                         biometricAvailable = biometricAvailable,
                         settingsViewModel = settingsVm,
                         onEnableBiometric = { onDone -> enableBiometric(onDone) }
                     )
+                    PendingAutofillSaveReview(app = app, generation = generation, lifecycle = activity.lifecycle)
                 }
             }
     }
@@ -391,12 +402,15 @@ private fun AppRoot() {
 
 @Composable
 private fun MainNavHost(
+    app: OfflineVaultApp,
+    generation: Long,
     clipboardSeconds: Int,
     biometricAvailable: Boolean,
     settingsViewModel: SettingsViewModel,
     onEnableBiometric: (onDone: (Boolean) -> Unit) -> Unit
 ) {
     val navController = rememberNavController()
+    val importReviewCache = remember(generation) { ImportReviewCache() }
 
     NavHost(
         navController = navController,
@@ -411,12 +425,54 @@ private fun MainNavHost(
             LaunchedEffect(Unit) { vm.jiazaiMoren() }
             PasswordListScreen(
                 viewModel = vm,
-                onOpenItem = { navController.navigate("detail/$it") },
+                generation = generation,
+                importReviewCache = importReviewCache,
+                passwords = app.container.passwordRepository,
+                folders = app.container.folderRepository,
+                onOpenItem = { navController.navigate("detail/${Uri.encode(it)}") { launchSingleTop = true } },
                 onAddItem = {
                     val vaultId = vm.dangqianMimakuId()
-                    if (vaultId.isNotEmpty()) navController.navigate("add/${Uri.encode(vaultId)}")
+                    if (vaultId.isNotEmpty()) {
+                        val folderId = vm.activeFolder.value?.takeIf { it.vaultId == vaultId }?.folderId
+                        val target = "add/${Uri.encode(vaultId)}" +
+                            folderId?.let { "?folderId=${Uri.encode(it)}" }.orEmpty()
+                        try {
+                            SessionManager.withActiveSessionNow(generation) {
+                                navController.navigate(target) { launchSingleTop = true }
+                            }
+                        } catch (_: VaultLockedException) { /* Stale navigation. */ }
+                    }
                 },
-                onOpenSettings = { navController.navigate("settings") }
+                onOpenSettings = { navController.navigate("settings") { launchSingleTop = true } },
+                onOpenSearch = {
+                    val id = vm.dangqianMimakuId()
+                    if (id.isNotBlank()) {
+                        try {
+                            SessionManager.withActiveSessionNow(generation) {
+                                navController.navigate("vault-search/${Uri.encode(id)}") { launchSingleTop = true }
+                            }
+                        } catch (_: VaultLockedException) { /* Older destination was revoked. */ }
+                    }
+                },
+                onOpenHealth = { navController.navigate("health") { launchSingleTop = true } },
+                onOpenTotp = { navController.navigate("totp") { launchSingleTop = true } },
+                onLock = {
+                    SessionManager.lock()
+                    ClipboardHelper.clearPendingSensitive(app)
+                }
+            )
+        }
+
+        composable("vault-search/{vaultId}") { entry ->
+            VaultSearchScreen(
+                generation = generation,
+                currentVaultId = entry.arguments?.getString("vaultId").orEmpty(),
+                lifecycle = entry.lifecycle,
+                passwords = app.container.passwordRepository,
+                vaults = app.container.vaultRepository,
+                folders = app.container.folderRepository,
+                onBack = { navController.popBackStack() },
+                onOpenItem = { navController.navigate("detail/${Uri.encode(it)}") { launchSingleTop = true } }
             )
         }
 
@@ -428,17 +484,22 @@ private fun MainNavHost(
                 passwordId = passwordId,
                 clipboardSeconds = clipboardSeconds,
                 onBack = { navController.popBackStack() },
-                onEdit = { navController.navigate("edit/$passwordId") }
+                onEdit = { navController.navigate("edit/${Uri.encode(passwordId)}") { launchSingleTop = true } }
             )
         }
 
-        composable("add/{vaultId}") { entry ->
+        composable(
+            route = "add/{vaultId}?folderId={folderId}",
+            arguments = listOf(navArgument("folderId") { type = NavType.StringType; nullable = true; defaultValue = null })
+        ) { entry ->
             val vaultId = entry.arguments?.getString("vaultId").orEmpty()
             val vm: PasswordEditViewModel = viewModel(factory = ViewModelFactory.Factory)
             PasswordEditScreen(
                 viewModel = vm,
+                sessionGeneration = generation,
                 vaultId = vaultId,
                 passwordId = null,
+                initialFolderId = entry.arguments?.getString("folderId"),
                 onDone = { navController.popBackStack() },
                 onBack = { navController.popBackStack() }
             )
@@ -449,6 +510,7 @@ private fun MainNavHost(
             val vm: PasswordEditViewModel = viewModel(factory = ViewModelFactory.Factory)
             PasswordEditScreen(
                 viewModel = vm,
+                sessionGeneration = generation,
                 vaultId = "",
                 passwordId = passwordId,
                 onDone = { navController.popBackStack() },
@@ -459,6 +521,8 @@ private fun MainNavHost(
         composable("settings") {
             SettingsScreen(
                 viewModel = settingsViewModel,
+                sessionGeneration = generation,
+                importReviewCache = importReviewCache,
                 biometricAvailable = biometricAvailable,
                 onBack = { navController.popBackStack() },
                 onEnableBiometric = onEnableBiometric,
@@ -472,13 +536,27 @@ private fun MainNavHost(
             TrashScreen(viewModel = vm, onBack = { navController.popBackStack() })
         }
 
+        composable("totp") {
+            TotpScreen(
+                repository = app.container.passwordRepository,
+                onBack = { navController.popBackStack() },
+                onEdit = { id -> navController.navigate("edit/${Uri.encode(id)}") { launchSingleTop = true } },
+                clipboardClearSeconds = clipboardSeconds
+            )
+        }
+
         composable("health") {
             val vm: PasswordHealthViewModel = viewModel(factory = ViewModelFactory.Factory)
             PasswordHealthScreen(
                 viewModel = vm,
                 onBack = { navController.popBackStack() },
-                onOpenItem = { navController.navigate("detail/$it") },
-                onEditItem = { navController.navigate("edit/$it") }
+                onOpenItem = { navController.navigate("detail/${Uri.encode(it)}") { launchSingleTop = true } },
+                onEditItem = { navController.navigate("edit/${Uri.encode(it)}") { launchSingleTop = true } },
+                onOpenSettings = {
+                    if (!navController.popBackStack("settings", inclusive = false)) {
+                        navController.navigate("settings") { launchSingleTop = true }
+                    }
+                }
             )
         }
     }

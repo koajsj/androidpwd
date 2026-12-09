@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="backup_export_password_title">备份密码</string>
+    <string name="backup_export_password_hint">加密 JSON 包含密码历史。请设置至少 %1$d 个字符的备份密码，恢复时需要输入。</string>
+    <string name="backup_restore_title">恢复备份</string>
+    <string name="backup_restore_password_hint">输入创建这个备份时设置的密码。</string>
+    <string name="backup_full_csv_hint">保留备注、标签和安全字段。如需保留文件夹和密码历史，请选择加密 JSON。</string>
+    <string name="backup_continue">继续</string>
+    <string name="backup_cancel">取消</string>
+</resources>

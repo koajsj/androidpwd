@@ -1,6 +1,5 @@
 package com.offlinevault.ui.screens
 
-import android.content.ActivityNotFoundException
 import android.content.Intent
 import android.net.Uri
 import android.provider.Settings
@@ -57,22 +56,32 @@ import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.window.SecureFlagPolicy
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.offlinevault.BuildConfig
-import com.offlinevault.data.backup.ImportPreview
+import com.offlinevault.R
+import com.offlinevault.autofill.AutofillDiagnostics
+import com.offlinevault.data.backup.BackupManager
 import com.offlinevault.data.backup.ImportResult
 import com.offlinevault.security.MnemonicManager
 import com.offlinevault.security.PasswordStrengthChecker
 import com.offlinevault.security.SessionManager
-import com.offlinevault.ui.components.ImportPreviewDialog
-import com.offlinevault.ui.components.PasteImportDialog
+import com.offlinevault.security.VaultLockedException
+import com.offlinevault.ui.components.BackupImportSource
+import com.offlinevault.ui.components.ImportPreviewState
+import com.offlinevault.ui.components.ImportReview
+import com.offlinevault.ui.components.ImportReviewCache
+import com.offlinevault.ui.components.ImportReviewDialog
 import com.offlinevault.ui.components.PasswordVisualField
 import com.offlinevault.ui.components.SectionCard
 import com.offlinevault.ui.components.SecureWindowEffect
 import com.offlinevault.ui.components.VaultTextField
+import com.offlinevault.ui.components.rememberBackupImportEntry
 import com.offlinevault.utils.FileIo
 import com.offlinevault.utils.FilePickerCompat
 import com.offlinevault.utils.Formatters
@@ -85,8 +94,10 @@ import kotlinx.coroutines.withContext
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun SettingsScreen(
+internal fun SettingsScreen(
     viewModel: SettingsViewModel,
+    sessionGeneration: Long,
+    importReviewCache: ImportReviewCache,
     biometricAvailable: Boolean,
     onBack: () -> Unit,
     onEnableBiometric: (onDone: (Boolean) -> Unit) -> Unit,
@@ -94,6 +105,7 @@ fun SettingsScreen(
     onOpenHealth: () -> Unit = {}
 ) {
     val context = LocalContext.current
+    val resources = LocalResources.current
     val appName = stringResource(com.offlinevault.R.string.app_name)
     val scope = rememberCoroutineScope()
     val snackbar = remember { SnackbarHostState() }
@@ -110,8 +122,12 @@ fun SettingsScreen(
     val vaults by viewModel.vaults.collectAsStateWithLifecycle()
     val mnemonicManager = remember { MnemonicManager() }
 
+    var importReview by remember(sessionGeneration) { mutableStateOf<ImportReview?>(null) }
     fun toast(msg: String) = scope.launch { snackbar.showSnackbar(msg) }
-    fun importToast(r: ImportResult) = toast(r.toUserMessage())
+    fun showImportResult(result: ImportResult, forMigration: Boolean = false) {
+        if (result.commitReceipt == null) toast(result.toUserMessage(resources))
+        else importReview = importReviewCache.record(result, forMigration)
+    }
 
     // ---- Dialog state ----
     var showAutoLock by remember { mutableStateOf(false) }
@@ -121,6 +137,7 @@ fun SettingsScreen(
     var showDisableMnemonicPrompt by remember { mutableStateOf(false) }
     var showCsvWarning by remember { mutableStateOf(false) }
     var showAbout by remember { mutableStateOf(false) }
+    var showMigration by remember { mutableStateOf(false) }
     var pendingMnemonicWords by remember { mutableStateOf<List<String>?>(null) }
     var pendingMnemonicError by remember { mutableStateOf<String?>(null) }
     var pendingMnemonicSaving by remember { mutableStateOf(false) }
@@ -131,16 +148,15 @@ fun SettingsScreen(
     SecureWindowEffect(enabled = pendingMnemonicWords != null)
 
     // Pending values across file picker round-trips.
-    var pendingJsonBackup by remember { mutableStateOf<String?>(null) }
-    var pendingCsvVaultId by remember { mutableStateOf<String?>(null) }
+    var pendingJsonBackup by remember { mutableStateOf<SettingsBackupExport?>(null) }
+    var pendingCsvExport by remember { mutableStateOf<SettingsCsvExport?>(null) }
     var importPasswordPrompt by remember { mutableStateOf(false) }
     var pendingImportJson by remember { mutableStateOf<String?>(null) }
+    var importForMigration by remember { mutableStateOf(false) }
     var pendingImportCsv by remember { mutableStateOf<String?>(null) }
-    var pendingImportAction by remember { mutableStateOf<SettingsPendingImportAction?>(null) }
-    var pendingImportPreview by remember { mutableStateOf<ImportPreview?>(null) }
+    val importPreview = remember(sessionGeneration) { ImportPreviewState(sessionGeneration) }
     var csvImportTargetPick by remember { mutableStateOf(false) }
     var csvExportTargetPick by remember { mutableStateOf(false) }
-    var showPasteImport by remember { mutableStateOf(false) }
     var askExportPassword by remember { mutableStateOf(false) }
     var csvFormatPick by remember { mutableStateOf(false) }
     // Chosen CSV export shape: true = slim browser-compatible (name,url,username,password).
@@ -148,12 +164,14 @@ fun SettingsScreen(
 
     // ---- File launchers ----
     val saveJsonLauncher = rememberLauncherForActivityResult(
-        ActivityResultContracts.CreateDocument("application/json")
+        FilePickerCompat.LocalCreateDocument("application/json")
     ) { uri ->
         com.offlinevault.security.LockGuard.suppressNextBackground = false
-        val json = pendingJsonBackup
-        val generation = SessionManager.sessionGeneration
-        if (uri != null && json != null && SessionManager.isUnlocked) {
+        val backup = pendingJsonBackup
+        pendingJsonBackup = null
+        if (uri != null && backup != null && SessionManager.activeGeneration.value == backup.generation) {
+            val json = backup.content
+            val generation = backup.generation
             scope.launch {
                 val ok = try {
                     FileIo.writeText(context, uri, json, generation)
@@ -161,57 +179,68 @@ fun SettingsScreen(
                     toast("密码库已锁定，请解锁后重新导出")
                     return@launch
                 }
-                if (ok) viewModel.recordBackupWritten()
-                toast(if (ok) "加密备份已保存" else "无法写入文件")
+                if (!ok) {
+                    toast("无法写入文件")
+                    return@launch
+                }
+                // Provider completion is not proof of durable bytes; actual restore is a
+                // separate verification. Compare the saved ciphertext without retaining keys.
+                val checked = try {
+                    FileIo.readText(context, uri, generation) == json
+                } catch (_: com.offlinevault.security.VaultLockedException) {
+                    false
+                }
+                if (checked) viewModel.recordBackupWritten()
+                toast(resources.getString(if (checked) R.string.backup_file_verified else R.string.backup_file_unverified))
             }
         } else if (uri != null) {
-            toast(if (json == null) "导出状态已失效，请重新导出；所选文件可能为空" else "密码库已锁定，请解锁后重新导出")
+            toast(if (backup == null) "导出状态已失效，请重新导出；所选文件可能为空" else "密码库已锁定，请解锁后重新导出")
         }
-        pendingJsonBackup = null
     }
 
     val saveCsvLauncher = rememberLauncherForActivityResult(
-        ActivityResultContracts.CreateDocument("text/csv")
+        FilePickerCompat.LocalCreateDocument("text/csv")
     ) { uri ->
         com.offlinevault.security.LockGuard.suppressNextBackground = false
-        val vaultId = pendingCsvVaultId
-        val generation = SessionManager.sessionGeneration
-        if (uri != null && vaultId != null && SessionManager.isUnlocked) {
-            viewModel.buildCsv(vaultId, pendingCsvSlim) { result ->
-                val csv = result.content
-                if (csv == null) {
-                    result.errorMessage?.let(::toast)
-                    return@buildCsv
-                }
-                scope.launch {
-                    val ok = try {
-                        FileIo.writeText(context, uri, csv, generation)
-                    } catch (_: com.offlinevault.security.VaultLockedException) {
-                        toast("密码库已锁定，请解锁后重新导出")
+        val export = pendingCsvExport
+        pendingCsvExport = null
+        if (uri != null && export != null && SessionManager.activeGeneration.value == export.generation) {
+            val generation = export.generation
+            scope.launch {
+                val ok = try {
+                    val result = viewModel.buildCsv(export.vaultId, export.slim, generation)
+                    val csv = result.content
+                    if (csv == null) {
+                        result.errorMessage?.let(::toast)
                         return@launch
                     }
-                    toast(if (ok) "CSV 已导出（包含明文密码）" else "无法写入文件")
+                    FileIo.writeText(context, uri, csv, generation, requireTruncatableFile = true)
+                } catch (_: VaultLockedException) {
+                    toast("导出中断：密码库已锁定。请核对并删除未完成的文件。")
+                    return@launch
                 }
+                toast(if (ok) "CSV 已导出（包含明文密码）"
+                else "无法安全写入 CSV。请核对并删除未完成的文件，改选本机文件夹或加密 JSON。")
             }
         } else if (uri != null) {
-            toast(if (vaultId == null) "导出状态已失效，请重新导出；所选文件可能为空" else "密码库已锁定，请解锁后重新导出")
+            toast(if (export == null) "导出状态已失效，请重新导出；所选文件可能为空" else "密码库已锁定，请解锁后重新导出")
         }
-        pendingCsvVaultId = null
     }
 
     fun previewCsvImport(text: String, vaultId: String) {
-        viewModel.previewCsvImport(text, vaultId) { result ->
-            val preview = result.preview
-            if (preview != null) {
-                pendingImportAction = SettingsPendingImportAction.Csv(text, vaultId)
-                pendingImportPreview = preview
-            } else {
-                toast(result.errorMessage ?: "无法预览 CSV")
+        importPreview.prepare(
+            submit = { strategy ->
+                viewModel.importCsv(text, vaultId, sessionGeneration, strategy) { showImportResult(it) }
+            },
+            onError = { toast(it ?: "无法预览 CSV") }
+        ) { publish ->
+            viewModel.previewCsvImport(text, vaultId, sessionGeneration) { result ->
+                publish(result.preview, result.errorMessage)
             }
         }
     }
 
-    fun showImportOptions(text: String, kind: ImportFormatDetector.Kind) {
+    fun showImportOptions(text: String, kind: ImportFormatDetector.Kind, forMigration: Boolean) {
         if (kind == ImportFormatDetector.Kind.EMPTY) {
             toast("导入内容为空")
             return
@@ -221,6 +250,10 @@ fun SettingsScreen(
             return
         }
         if (kind == ImportFormatDetector.Kind.CSV) {
+            if (forMigration) {
+                toast(resources.getString(R.string.backup_migration_encrypted_only))
+                return
+            }
             if (vaults.isEmpty()) {
                 previewCsvImport(text, "")
             } else {
@@ -229,122 +262,56 @@ fun SettingsScreen(
             }
         } else {
             pendingImportJson = text
+            importForMigration = forMigration
             importPasswordPrompt = true
         }
     }
 
-    suspend fun handleImportText(text: String, sourceName: String, generation: Long) {
+    suspend fun handleImportText(text: String, sourceName: String, generation: Long, forMigration: Boolean = false) {
         val kind = withContext(Dispatchers.Default) { ImportFormatDetector.inspect(sourceName, text) }
         try {
-            SessionManager.withActiveSessionNow(generation) { showImportOptions(text, kind) }
+            SessionManager.withActiveSessionNow(generation) { showImportOptions(text, kind, forMigration) }
         } catch (_: com.offlinevault.security.VaultLockedException) {
             toast("密码库已锁定，请解锁后重新导入")
         }
     }
 
-    fun previewJsonImport(text: String, password: String) {
-        viewModel.previewJsonImport(text, password) { result ->
-            val preview = result.preview
-            if (preview != null) {
-                pendingImportAction = SettingsPendingImportAction.Json(text, password)
-                pendingImportPreview = preview
-            } else {
-                toast(result.errorMessage ?: "无法预览备份")
+    fun previewJsonImport(text: String, password: String, forMigration: Boolean) {
+        importPreview.prepare(
+            submit = { strategy ->
+                viewModel.importJson(text, password, sessionGeneration, strategy) { result ->
+                    showImportResult(result, forMigration)
+                }
+            },
+            onError = { toast(it ?: "无法预览备份") }
+        ) { publish ->
+            viewModel.previewJsonImport(text, password, sessionGeneration) { result ->
+                publish(result.preview, result.errorMessage)
             }
         }
     }
 
-    fun executePendingImport(strategy: com.offlinevault.data.backup.ImportConflictStrategy) {
-        when (val action = pendingImportAction) {
-            is SettingsPendingImportAction.Csv -> {
-                viewModel.importCsv(action.content, action.vaultId, strategy) { importToast(it) }
-            }
-            is SettingsPendingImportAction.Json -> {
-                viewModel.importJson(action.content, action.password, strategy) { importToast(it) }
-            }
-            null -> Unit
-        }
-        pendingImportAction = null
-        pendingImportPreview = null
-    }
-
-    fun handlePickedUri(uri: Uri?) {
-        com.offlinevault.security.LockGuard.suppressNextBackground = false
-        if (uri == null) return
-        val generation = SessionManager.sessionGeneration
-        // A system picker may have exceeded the configured auto-lock timeout. Refuse rather than
-        // retaining the selected backup or operating with a cleared session key.
-        if (!SessionManager.isUnlocked) {
-            toast("密码库已锁定，请解锁后重新导入")
-            return
-        }
-        scope.launch {
-            val text = try {
-                FileIo.readText(context, uri, generation)
-            } catch (_: com.offlinevault.security.VaultLockedException) {
-                toast("密码库已锁定，请解锁后重新导入")
-                return@launch
-            }
-            if (text == null) {
-                toast("无法读取文件，或文件超过 10 MB")
-                return@launch
-            }
-            handleImportText(text, uri.toString(), generation)
-        }
-    }
-
-    // Storage Access Framework picker (system DocumentsUI). Available on every Android 8.0+ device,
-    // no third-party file manager required.
-    val openDocumentLauncher = rememberLauncherForActivityResult(
-        ActivityResultContracts.OpenDocument()
-    ) { uri ->
-        handlePickedUri(uri)
-    }
-
-    // Fallback for stripped ROMs that lack DocumentsUI: ACTION_GET_CONTENT.
-    val getContentLauncher = rememberLauncherForActivityResult(
-        ActivityResultContracts.StartActivityForResult()
-    ) { result ->
-        if (result.resultCode == android.app.Activity.RESULT_OK) handlePickedUri(FilePickerCompat.extractUri(result.data))
-        else handlePickedUri(null)
-    }
-
-    fun launchImport() {
-        com.offlinevault.security.LockGuard.suppressNextBackground = true
-        // Try three pickers in order, catching ALL exceptions each time (some ROMs throw
-        // SecurityException/RuntimeException rather than ActivityNotFoundException):
-        //   1. SAF OpenDocument (system DocumentsUI) — present on every stock Android 8.0+.
-        //   2. ACTION_GET_CONTENT via system chooser.
-        //   3. ACTION_GET_CONTENT directly (no chooser) — for ROMs whose chooser itself refuses.
-        try {
-            openDocumentLauncher.launch(FilePickerCompat.importMimeTypes)
-            return
-        } catch (_: Exception) {
-            // DocumentsUI unavailable/blocked.
-        }
-        try {
-            getContentLauncher.launch(FilePickerCompat.createFallbackImportChooser())
-            return
-        } catch (_: Exception) {
-        }
-        try {
-            getContentLauncher.launch(FilePickerCompat.createDirectGetContentIntent())
-            return
-        } catch (_: Exception) {
-        }
-        com.offlinevault.security.LockGuard.suppressNextBackground = false
-        showPasteImport = true
-        toast("文件选择器不可用，已打开粘贴导入")
-    }
+    val startImport = rememberBackupImportEntry(
+        generation = sessionGeneration,
+        canStart = {
+            !viewModel.isImporting && importReview == null &&
+                pendingImportJson == null && pendingImportCsv == null && !importPreview.hasRequest
+        },
+        pendingReview = viewModel::pendingImportReview,
+        onReview = { importReview = importReviewCache.reopen(it) },
+        onImportText = ::handleImportText,
+        onMessage = { toast(it) }
+    )
 
     fun launchCsvSave(vaultId: String) {
-        pendingCsvVaultId = vaultId
+        if (pendingCsvExport != null || SessionManager.activeGeneration.value != sessionGeneration) return
+        pendingCsvExport = SettingsCsvExport(vaultId, pendingCsvSlim, sessionGeneration)
         com.offlinevault.security.LockGuard.suppressNextBackground = true
         try {
             saveCsvLauncher.launch("offline-vault-export-${Formatters.fileStamp()}.csv")
         } catch (_: Exception) {
             com.offlinevault.security.LockGuard.suppressNextBackground = false
-            pendingCsvVaultId = null
+            pendingCsvExport = null
             toast("未找到可用的文件管理器，无法导出")
         }
     }
@@ -356,6 +323,10 @@ fun SettingsScreen(
     }
     var autofillServiceEnabled by remember {
         mutableStateOf(runCatching { autofillManager?.hasEnabledAutofillServices() == true }.getOrDefault(false))
+    }
+    val autofillDiagnostics by AutofillDiagnostics.state.collectAsStateWithLifecycle()
+    LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
+        autofillServiceEnabled = runCatching { autofillManager?.hasEnabledAutofillServices() == true }.getOrDefault(false)
     }
     val autofillSettingsLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.StartActivityForResult()
@@ -444,7 +415,7 @@ fun SettingsScreen(
                         else "已关闭，允许截屏",
                         checked = screenshotBlocked,
                         onChange = {
-                            viewModel.setScreenshotBlocked(it) { ok ->
+                            viewModel.setScreenshotBlocked(it, sessionGeneration) { ok ->
                                 toast(
                                     if (!ok) "设置失败"
                                     else if (it) "已禁止截屏和录屏"
@@ -461,7 +432,7 @@ fun SettingsScreen(
                         subtitle = "屏幕关闭后立刻锁定密码库，不等待自动锁定时间",
                         checked = lockOnScreenOff,
                         onChange = { enabled ->
-                            viewModel.setLockOnScreenOff(enabled) { ok -> if (!ok) toast("设置失败") }
+                            viewModel.setLockOnScreenOff(enabled, sessionGeneration) { ok -> if (!ok) toast("设置失败") }
                         }
                     )
                     SettingDivider()
@@ -538,6 +509,25 @@ fun SettingsScreen(
                             style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
+                        Spacer(Modifier.height(12.dp))
+                        Text(stringResource(R.string.autofill_diag_title), style = MaterialTheme.typography.titleSmall)
+                        Text(
+                            stringResource(R.string.autofill_diag_privacy),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        TextButton(onClick = { AutofillDiagnostics.setEnabled(!autofillDiagnostics.enabled) }) {
+                            Text(stringResource(if (autofillDiagnostics.enabled) R.string.autofill_diag_stop else R.string.autofill_diag_start))
+                        }
+                        if (autofillDiagnostics.enabled) {
+                            val pending = R.string.autofill_diag_not_observed
+                            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                Text(stringResource(R.string.autofill_diag_latest_fill, stringResource(autofillDiagnostics.fill?.label ?: pending)))
+                                Text(stringResource(R.string.autofill_diag_latest_picker, stringResource(autofillDiagnostics.picker?.label ?: pending)))
+                                Text(stringResource(R.string.autofill_diag_latest_save, stringResource(autofillDiagnostics.save?.label ?: pending)))
+                            }
+                            TextButton(onClick = AutofillDiagnostics::clear) { Text(stringResource(R.string.autofill_diag_clear)) }
+                        }
                     }
                 }
             }
@@ -569,11 +559,24 @@ fun SettingsScreen(
                 Column {
                     ClickSetting("导出加密备份（JSON）", "推荐") { askExportPassword = true }
                     SettingDivider()
+                    ClickSetting(
+                        stringResource(R.string.backup_migration_title),
+                        stringResource(R.string.backup_migration_subtitle)
+                    ) { showMigration = true }
+                    SettingDivider()
                     ClickSetting("高级：导出明文 CSV", "可能包含密码、恢复代码及 TOTP 密钥；优先使用加密 JSON") { showCsvWarning = true }
                     SettingDivider()
-                    ClickSetting("导入（加密备份 / 浏览器 CSV）", "") { launchImport() }
+                    ClickSetting("导入（加密备份 / 浏览器 CSV）", "") {
+                        startImport(BackupImportSource.DOCUMENTS, false)
+                    }
                     SettingDivider()
-                    ClickSetting("粘贴导入 JSON/CSV", "文件选择器不可用时使用") { showPasteImport = true }
+                    ClickSetting(stringResource(R.string.backup_import_file_manager), "") {
+                        startImport(BackupImportSource.FILE_MANAGER, false)
+                    }
+                    SettingDivider()
+                    ClickSetting("粘贴导入 JSON/CSV", "文件选择器不可用时使用") {
+                        startImport(BackupImportSource.PASTE, false)
+                    }
                 }
             }
 
@@ -609,7 +612,7 @@ fun SettingsScreen(
             ),
             selected = autoLock,
             onSelect = {
-                viewModel.setAutoLockSeconds(it) { ok -> if (!ok) toast("设置失败") }
+                viewModel.setAutoLockSeconds(it, sessionGeneration) { ok -> if (!ok) toast("设置失败") }
                 showAutoLock = false
             },
             onDismiss = { showAutoLock = false }
@@ -621,7 +624,7 @@ fun SettingsScreen(
             options = listOf(10 to "10 秒", 20 to "20 秒", 30 to "30 秒", 60 to "60 秒"),
             selected = clipboardSeconds,
             onSelect = {
-                viewModel.setClipboardSeconds(it) { ok -> if (!ok) toast("设置失败") }
+                viewModel.setClipboardSeconds(it, sessionGeneration) { ok -> if (!ok) toast("设置失败") }
                 showClipboard = false
             },
             onDismiss = { showClipboard = false }
@@ -740,15 +743,54 @@ fun SettingsScreen(
         )
     }
 
+    if (showMigration) {
+        AlertDialog(
+            onDismissRequest = { showMigration = false },
+            title = { Text(stringResource(R.string.backup_migration_title)) },
+            text = {
+                Column(Modifier.verticalScroll(rememberScrollState())) {
+                    Text(stringResource(R.string.backup_migration_steps))
+                    TextButton(onClick = { showMigration = false; askExportPassword = true }) {
+                        Text(stringResource(R.string.backup_migration_source))
+                    }
+                    TextButton(onClick = { showMigration = false; startImport(BackupImportSource.DOCUMENTS, true) }) {
+                        Text(stringResource(R.string.backup_migration_target))
+                    }
+                    TextButton(onClick = { showMigration = false; startImport(BackupImportSource.FILE_MANAGER, true) }) {
+                        Text(stringResource(R.string.backup_import_file_manager))
+                    }
+                    TextButton(onClick = { showMigration = false; startImport(BackupImportSource.PASTE, true) }) {
+                        Text(stringResource(R.string.backup_migration_paste_backup))
+                    }
+                }
+            },
+            confirmButton = { TextButton(onClick = { showMigration = false }) { Text(stringResource(R.string.backup_migration_close)) } }
+        )
+    }
+
+    importReview?.let { review ->
+        ImportReviewDialog(
+            review = review,
+            onDismiss = { if (importReview === review) importReview = null },
+            onReviewed = { receipt ->
+                if (importReview === review) {
+                    viewModel.confirmImportReviewed(receipt, sessionGeneration)
+                    importReviewCache.forget(receipt)
+                }
+            }
+        )
+    }
+
     // ---- Export JSON: ask password ----
     if (askExportPassword) {
         BackupPasswordDialog(
-            title = "备份密码",
-            message = "该密码用于加密备份文件，恢复数据时需要输入。",
+            title = stringResource(R.string.backup_export_password_title),
+            message = stringResource(R.string.backup_export_password_hint, BackupManager.MIN_BACKUP_PASSWORD_LENGTH),
+            minimumLength = BackupManager.MIN_BACKUP_PASSWORD_LENGTH,
             onDismiss = { askExportPassword = false },
             onConfirm = { pw ->
                 askExportPassword = false
-                viewModel.buildEncryptedJsonBackup(pw) { result ->
+                viewModel.buildEncryptedJsonBackup(pw, sessionGeneration) { result ->
                     val json = result.content
                     if (json == null) {
                         result.errorMessage?.let(::toast)
@@ -757,7 +799,8 @@ fun SettingsScreen(
                     if (result.validated) {
                         toast("备份已通过校验，请选择保存位置")
                     }
-                    pendingJsonBackup = json
+                    if (pendingJsonBackup != null) return@buildEncryptedJsonBackup
+                    pendingJsonBackup = SettingsBackupExport(json, sessionGeneration)
                     com.offlinevault.security.LockGuard.suppressNextBackground = true
                     try {
                         saveJsonLauncher.launch("offline-vault-backup-${Formatters.fileStamp()}.json")
@@ -777,7 +820,9 @@ fun SettingsScreen(
             onDismissRequest = { showCsvWarning = false },
             icon = { Icon(Icons.Filled.Warning, contentDescription = null, tint = MaterialTheme.colorScheme.error) },
             title = { Text("导出明文 CSV？") },
-            text = { Text("完整 CSV 包含明文密码、备注、安全字段和 TOTP 密钥，任何能打开文件的人都可以查看。浏览器 CSV 无法保留安全字段。请优先使用加密 JSON，且仅导出到可信位置。") },
+            text = {
+                Text("CSV 是明文文件。完整格式还包含备注、安全字段和 TOTP 密钥。请优先使用加密 JSON，仅将 CSV 保存到可信的本机位置；如果中断，请核对并删除不完整的文件。")
+            },
             confirmButton = {
                 TextButton(onClick = {
                     showCsvWarning = false
@@ -806,7 +851,7 @@ fun SettingsScreen(
                         Column {
                             Text("完整格式", style = MaterialTheme.typography.bodyLarge)
                             Text(
-                                "保留备注、标签和安全字段，适合在 Offline Vault 中重新导入。",
+                                stringResource(R.string.backup_full_csv_hint),
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
@@ -862,39 +907,22 @@ fun SettingsScreen(
     // ---- Import JSON: ask password ----
     if (importPasswordPrompt) {
         BackupPasswordDialog(
-            title = "恢复备份",
-            message = "请输入创建此备份时使用的密码。",
-            onDismiss = { importPasswordPrompt = false; pendingImportJson = null },
+            title = stringResource(R.string.backup_restore_title),
+            message = stringResource(R.string.backup_restore_password_hint),
+            minimumLength = 1, // Legacy backups could use a nonempty password shorter than eight characters.
+            onDismiss = { importPasswordPrompt = false; pendingImportJson = null; importForMigration = false },
             onConfirm = { pw ->
                 importPasswordPrompt = false
                 val json = pendingImportJson
+                val forMigration = importForMigration
                 pendingImportJson = null
-                if (json != null) previewJsonImport(json, pw)
+                importForMigration = false
+                if (json != null) previewJsonImport(json, pw, forMigration)
             }
         )
     }
 
-    if (pendingImportPreview != null && pendingImportAction != null) {
-        ImportPreviewDialog(
-            preview = pendingImportPreview!!,
-            onDismiss = {
-                pendingImportPreview = null
-                pendingImportAction = null
-            },
-            onConfirm = { strategy -> executePendingImport(strategy) }
-        )
-    }
-
-    if (showPasteImport) {
-        PasteImportDialog(
-            onDismiss = { showPasteImport = false },
-            onImport = { content ->
-                showPasteImport = false
-                val generation = SessionManager.sessionGeneration
-                scope.launch { handleImportText(content, "", generation) }
-            }
-        )
-    }
+    importPreview.Dialog()
 
     if (showAbout) {
         AlertDialog(
@@ -913,10 +941,8 @@ fun SettingsScreen(
     }
 }
 
-private sealed interface SettingsPendingImportAction {
-    data class Json(val content: String, val password: String) : SettingsPendingImportAction
-    data class Csv(val content: String, val vaultId: String) : SettingsPendingImportAction
-}
+private class SettingsCsvExport(val vaultId: String, val slim: Boolean, val generation: Long)
+private class SettingsBackupExport(val content: String, val generation: Long)
 
 private fun autoLockLabel(seconds: Int): String = when {
     seconds == 0 -> "立即锁定"
@@ -1085,6 +1111,7 @@ private fun ChangeMasterDialog(
 private fun BackupPasswordDialog(
     title: String,
     message: String,
+    minimumLength: Int,
     onDismiss: () -> Unit,
     onConfirm: (String) -> Unit
 ) {
@@ -1095,26 +1122,26 @@ private fun BackupPasswordDialog(
         text = {
             Column(Modifier.verticalScroll(rememberScrollState())) {
                 Text(
-                    "$message 至少需要 ${com.offlinevault.data.backup.BackupManager.MIN_BACKUP_PASSWORD_LENGTH} 个字符。",
+                    message,
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
                 Spacer(Modifier.height(12.dp))
-                PasswordVisualField(value = password, onValueChange = { password = it }, label = "备份密码", revealed = false)
+                PasswordVisualField(value = password, onValueChange = { password = it }, label = stringResource(R.string.backup_export_password_title), revealed = false)
             }
         },
         confirmButton = {
             TextButton(
                 onClick = {
-                    if (password.length >= com.offlinevault.data.backup.BackupManager.MIN_BACKUP_PASSWORD_LENGTH) {
+                    if (password.length >= minimumLength) {
                         onConfirm(password)
                     }
                 },
-                enabled = password.length >= com.offlinevault.data.backup.BackupManager.MIN_BACKUP_PASSWORD_LENGTH
+                enabled = password.length >= minimumLength
             ) {
-                Text("继续")
+                Text(stringResource(R.string.backup_continue))
             }
         },
-        dismissButton = { TextButton(onClick = onDismiss) { Text("取消") } }
+        dismissButton = { TextButton(onClick = onDismiss) { Text(stringResource(R.string.backup_cancel)) } }
     )
 }

@@ -5,6 +5,7 @@ import android.widget.Toast
 import com.offlinevault.autofill.PendingAutofillSave
 import com.offlinevault.autofill.PendingAutofillSave.SaveReceipt.Status
 import com.offlinevault.data.repository.AmbiguousAutofillCredentialException
+import com.offlinevault.data.repository.AutofillUpdateNotConfirmedException
 import com.offlinevault.security.SessionManager
 import com.offlinevault.data.repository.DatabaseWriteGate
 import com.offlinevault.data.repository.DatabaseWriteOutcomeException
@@ -15,6 +16,8 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.sync.Mutex
@@ -24,6 +27,8 @@ class OfflineVaultApp : Application() {
 
     private val applicationScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val autofillSaveMutex = Mutex()
+    private val autofillReady = MutableStateFlow<Long?>(null)
+    internal val autofillReadyGeneration = autofillReady.asStateFlow()
 
     lateinit var container: AppContainer
         private set
@@ -36,6 +41,7 @@ class OfflineVaultApp : Application() {
         ClipboardHelper.restorePendingSensitiveClear(this)
         applicationScope.launch {
             SessionManager.activeGeneration.collectLatest { generation ->
+                autofillReady.value = null
                 if (generation == null) return@collectLatest
                 var recoveryMaterialMigrationFailed = false
                 withContext(Dispatchers.IO) {
@@ -117,70 +123,67 @@ class OfflineVaultApp : Application() {
                         Toast.LENGTH_LONG
                     ).show()
                 }
-                savePendingAutofillCaptures(generation)
+                autofillReady.value = generation
             }
         }
     }
 
-    /** Main-thread entry: live and post-unlock saves share a queue; database work switches to IO. */
-    suspend fun savePendingAutofillCaptures(generation: Long): Boolean =
-        autofillSaveMutex.withLock {
-            persistPendingAutofillSave(generation)
+    internal enum class AutofillSaveResult {
+        SAVED, UNKNOWN, UNAVAILABLE, NEEDS_UPDATE_CONFIRMATION, AMBIGUOUS, DESTINATION_MISSING, FAILED
+    }
+
+    internal suspend fun previewPendingAutofill(generation: Long): PendingAutofillSave.Preview? =
+        withContext(Dispatchers.IO) {
+            if (autofillReady.value != generation) return@withContext null
+            SessionManager.withActiveSession {
+                SessionManager.requireActiveSession(generation)
+                PendingAutofillSave.preview()
+            }
         }
 
-    private suspend fun writeAutofillCapture(capture: PendingAutofillSave.Capture, generation: Long) {
+    internal suspend fun confirmPendingAutofill(
+        generation: Long,
+        receipt: PendingAutofillSave.SaveReceipt,
+        vaultId: String,
+        allowUpdate: Boolean
+    ): AutofillSaveResult = autofillSaveMutex.withLock {
         withContext(Dispatchers.IO) {
-            try {
+            if (autofillReady.value != generation) return@withContext AutofillSaveResult.UNAVAILABLE
+            SessionManager.requireActiveSession(generation)
+            val capture = PendingAutofillSave.claim(receipt) ?: return@withContext AutofillSaveResult.UNAVAILABLE
+            var requeued = false
+            val result = try {
                 DatabaseWriteGate.withTransaction(transaction = { action -> container.database.withTransaction { action() } }) {
                     SessionManager.requireActiveSession(generation)
-                    val vaultId = container.vaultRepository.ensureDefault().id
-                    container.passwordRepository.saveCapturedAutofill(
-                        vaultId, capture.identifier, capture.username, capture.password
+                    if (container.vaultRepository.getById(vaultId) == null) throw AutofillDestinationMissing()
+                    container.passwordRepository.upsertFromAutofill(
+                        vaultId, capture.identifier, capture.username, capture.password, allowUpdate
                     )
                 }
-                capture.receipt.status = Status.SAVED
+                receipt.status = Status.SAVED
+                AutofillSaveResult.SAVED
             } catch (e: DatabaseWriteOutcomeException) {
-                // Preserve the outcome if dispatcher cancellation wins over exception delivery.
-                capture.receipt.status = if (e.committed) Status.SAVED else Status.UNKNOWN
+                // Mark the receipt before switching dispatchers, even if the UI is no longer active.
+                receipt.status = if (e.committed) Status.SAVED else Status.UNKNOWN
+                if (e.committed) AutofillSaveResult.SAVED else AutofillSaveResult.UNKNOWN
+            } catch (_: AutofillDestinationMissing) {
+                AutofillSaveResult.DESTINATION_MISSING
+            } catch (_: AutofillUpdateNotConfirmedException) {
+                AutofillSaveResult.NEEDS_UPDATE_CONFIRMATION
             } catch (_: AmbiguousAutofillCredentialException) {
-                capture.receipt.status = Status.AMBIGUOUS
-            }
-        }
-    }
-
-    /** Caller owns autofillSaveMutex. A failed deferred save blocks newer direct writes. */
-    private suspend fun persistPendingAutofillSave(generation: Long): Boolean {
-        while (SessionManager.isUnlocked && SessionManager.sessionGeneration == generation) {
-            val capture = PendingAutofillSave.consume() ?: return true
-            try {
-                writeAutofillCapture(capture, generation)
+                AutofillSaveResult.AMBIGUOUS
             } catch (e: CancellationException) {
-                if (capture.receipt.status == Status.PENDING) retainPendingAutofillSave(capture)
                 throw e
             } catch (_: Exception) {
-                // Known failure: the receipt stays pending and may safely retry below.
+                AutofillSaveResult.FAILED
+            } finally {
+                // Only a known failure may be offered again. No automatic retry or destination
+                // fallback; a stale UI confirmation also cannot claim the next queue entry.
+                if (receipt.status == Status.PENDING) requeued = PendingAutofillSave.retry(capture)
             }
-            when (capture.receipt.status) {
-                Status.SAVED -> Toast.makeText(this, "已将账号保存到密码库", Toast.LENGTH_SHORT).show()
-                Status.AMBIGUOUS -> Toast.makeText(this, "无法确认保存位置，请打开密码库手动保存", Toast.LENGTH_LONG).show()
-                Status.UNKNOWN -> {
-                    Toast.makeText(this, "保存结果未确认，请打开密码库核对，不要重复保存", Toast.LENGTH_LONG).show()
-                    // Never replay a transaction whose commit could not be confirmed.
-                    return false
-                }
-                Status.PENDING -> {
-                    // Requeue once, then stop so a persistent failure cannot spin.
-                    retainPendingAutofillSave(capture)
-                    return false
-                }
-            }
+            if (receipt.status == Status.PENDING && !requeued) AutofillSaveResult.UNAVAILABLE else result
         }
-        return false
     }
 
-    private fun retainPendingAutofillSave(capture: PendingAutofillSave.Capture) {
-        if (!PendingAutofillSave.retry(capture)) {
-            Toast.makeText(this, "账号暂存失败，请重新触发自动填充保存", Toast.LENGTH_LONG).show()
-        }
-    }
+    private class AutofillDestinationMissing : IllegalStateException()
 }

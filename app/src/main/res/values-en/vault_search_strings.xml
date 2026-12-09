@@ -1,0 +1,30 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="vault_search_title">Search across vaults</string>
+    <string name="vault_search_back">Back</string>
+    <string name="vault_search_query">Title, username, website, or tag</string>
+    <string name="vault_search_tag">Filter by exact tag</string>
+    <string name="vault_search_all">All vaults</string>
+    <string name="vault_search_current">Current vault</string>
+    <string name="vault_search_any">All entries</string>
+    <string name="vault_search_favorite">Favorites</string>
+    <string name="vault_search_recent_added">Added in last 30 days</string>
+    <string name="vault_search_recent_updated">Updated in last 30 days</string>
+    <string name="vault_search_loading">Searching</string>
+    <string name="vault_search_failed">Could not read search data</string>
+    <string name="vault_search_retry">Retry</string>
+    <string name="vault_search_empty">No matching entries</string>
+    <string name="vault_search_count">%1$d matches</string>
+    <string name="vault_search_limited">Showing the first %1$d matches. Narrow your search to see others.</string>
+    <string name="vault_search_unreadable">Could not read %1$d other entries.</string>
+    <string name="vault_search_unnamed">Untitled</string>
+    <string name="vault_search_select">Select</string>
+    <string name="vault_search_cancel_selection">Cancel selection</string>
+    <string name="vault_search_selected">%1$d selected</string>
+    <string name="vault_search_batch_favorite">Favorite selected</string>
+    <string name="vault_search_batch_unfavorite">Remove selected favorites</string>
+    <string name="vault_search_batch_done">Updated %1$d favorite flags</string>
+    <string name="vault_search_batch_failed">Could not update favorites. Select the entries again.</string>
+    <string name="vault_search_batch_committed">Changes were committed. Check favorites after the list refreshes.</string>
+    <string name="vault_search_batch_uncertain">Commit not confirmed. Check the refreshed list before trying again.</string>
+</resources>

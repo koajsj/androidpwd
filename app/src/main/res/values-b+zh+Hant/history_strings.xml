@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="history_title">歷史密碼</string>
+    <string name="history_summary">已保留 %1$d 個歷史版本</string>
+    <string name="history_restore_failed">未復原此歷史密碼，請確認該版本仍可讀取。</string>
+    <string name="history_restored">已復原歷史密碼</string>
+    <string name="history_already_current">與目前密碼相同</string>
+    <string name="history_policy_failed">無法更新歷史保留設定</string>
+    <string name="history_copied">已複製，剪貼簿可能延遲清除</string>
+    <string name="history_confirm_title">復原這個歷史密碼？</string>
+    <string name="history_policy">歷史保留上限</string>
+    <string name="history_confirm_body">此版本將取代目前密碼，目前密碼會移至歷史記錄。</string>
+    <string name="history_policy_explanation">為每筆憑證設定歷史保留上限。下次變更密碼時，該憑證超出上限的舊版本將會刪除。</string>
+    <string name="history_policy_count">保留 %1$d 個版本</string>
+    <string name="history_policy_current">保留上限：%1$d 個版本</string>
+    <string name="history_read_failed">部分歷史版本無法讀取。下方仍會顯示可讀取的版本。</string>
+    <string name="history_empty">沒有歷史密碼。</string>
+    <string name="history_hide">隱藏歷史密碼</string>
+    <string name="history_reveal">顯示歷史密碼</string>
+    <string name="history_copy">複製歷史密碼</string>
+    <string name="history_restore">復原密碼</string>
+    <string name="history_close">關閉</string>
+    <string name="history_cancel">取消</string>
+</resources>

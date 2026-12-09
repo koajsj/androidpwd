@@ -9,9 +9,11 @@ import com.offlinevault.security.SessionManager
 import com.offlinevault.security.VaultLockedException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.flowOn
+import kotlin.coroutines.coroutineContext
 import java.util.UUID
 
 class VaultRepository(private val vaultDao: VaultDao, private val database: AppDatabase? = null) {
@@ -25,10 +27,16 @@ class VaultRepository(private val vaultDao: VaultDao, private val database: AppD
     // main thread so a large multi-vault import does not hitch navigation or settings rendering.
     fun allVaults(): Flow<List<VaultEntity>> =
         vaultDao.getAllVaults()
-            .combine(SessionManager.unlocked) { rows, unlocked ->
-                if (!unlocked) return@combine emptyList()
+            .combine(SessionManager.activeGeneration) { rows, generation ->
+                if (generation == null) return@combine emptyList()
                 try {
-                    SessionManager.withActiveSession { rows.map(::decrypt) }
+                    SessionManager.withActiveSession {
+                        SessionManager.requireActiveSession(generation)
+                        rows.map { row ->
+                            coroutineContext.ensureActive()
+                            decrypt(row)
+                        }
+                    }
                 } catch (_: VaultLockedException) {
                     emptyList()
                 }
@@ -42,6 +50,21 @@ class VaultRepository(private val vaultDao: VaultDao, private val database: AppD
         SessionManager.withActiveSession {
             vaultDao.getAllVaultsOnce().map(::decrypt)
         }
+
+    /** A backup must preserve the real vault names or fail without publishing a file. */
+    internal suspend fun allForBackup(): List<VaultEntity> = SessionManager.withActiveSession {
+        vaultDao.getAllVaultsOnce().map { vault ->
+            try {
+                decryptName(vault)
+            } catch (e: VaultLockedException) {
+                throw e
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                throw IllegalArgumentException("密码库名称无法解密，未创建加密备份")
+            }
+        }
+    }
 
     suspend fun create(name: String, icon: String): VaultEntity =
         write {
@@ -144,13 +167,16 @@ class VaultRepository(private val vaultDao: VaultDao, private val database: AppD
         }
     }
 
+    private fun decryptName(vault: VaultEntity): VaultEntity =
+        vault.copy(name = EncryptedField.decrypt(vault.name, nameContext(vault.id)))
+
     private fun decrypt(vault: VaultEntity): VaultEntity = try {
-            vault.copy(name = EncryptedField.decrypt(vault.name, nameContext(vault.id)))
+        decryptName(vault)
         } catch (e: VaultLockedException) {
             throw e
         } catch (_: Exception) {
             // Keep the vault reachable even if its encrypted display name is damaged; credentials
-            // inside it remain independently encrypted and can still be listed/imported/exported.
+            // inside it remain independently encrypted and can still be listed.
             vault.copy(name = "密码库")
         }
 

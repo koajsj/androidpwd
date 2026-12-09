@@ -5,6 +5,7 @@ import com.offlinevault.data.backup.BackupManager
 import com.offlinevault.data.db.AppDatabase
 import com.offlinevault.data.db.VaultIntegrityChecker
 import com.offlinevault.data.preferences.SecurityPreferences
+import com.offlinevault.data.repository.FolderRepository
 import com.offlinevault.data.repository.PasswordRepository
 import com.offlinevault.data.repository.VaultRepository
 import com.offlinevault.security.KeyManager
@@ -23,6 +24,7 @@ class AppContainer(context: Context) {
     val integrityChecker = VaultIntegrityChecker(database)
 
     val vaultRepository = VaultRepository(database.vaultDao(), database)
-    val passwordRepository = PasswordRepository(database.passwordDao(), database)
-    val backupManager = BackupManager(vaultRepository, passwordRepository, database)
+    internal val folderRepository = FolderRepository(database.folderDao(), database.vaultDao(), database)
+    val passwordRepository = PasswordRepository(database.passwordDao(), database, securityPreferences)
+    val backupManager = BackupManager(vaultRepository, passwordRepository, database, folderRepository, securityPreferences)
 }

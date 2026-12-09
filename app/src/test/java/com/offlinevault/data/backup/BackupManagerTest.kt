@@ -1,11 +1,15 @@
 package com.offlinevault.data.backup
 
+import com.offlinevault.data.dao.FolderDao
 import com.offlinevault.data.dao.PasswordDao
 import com.offlinevault.data.dao.VaultDao
 import com.offlinevault.data.model.PasswordEntity
+import com.offlinevault.data.model.FolderEntity
 import com.offlinevault.data.model.PasswordHistoryEntity
 import com.offlinevault.data.model.VaultEntity
 import com.offlinevault.data.repository.AmbiguousAutofillCredentialException
+import com.offlinevault.data.repository.FolderRepository
+import com.offlinevault.data.repository.PasswordHistoryItem
 import com.offlinevault.data.repository.PasswordRepository
 import com.offlinevault.data.repository.VaultRepository
 import com.offlinevault.security.CryptoManager
@@ -18,6 +22,7 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Before
@@ -95,7 +100,9 @@ class BackupManagerTest {
         val wrapper = com.google.gson.JsonParser.parseString(encrypted).asJsonObject
         assertEquals(2, wrapper["version"].asInt)
         assertEquals("", wrapper["integrityHash"].asString)
-        assertEquals(0, manager.previewJsonBackup(encrypted, "SyntheticBackupPassword").invalidItems)
+        val preview = manager.previewJsonBackup(encrypted, "SyntheticBackupPassword")
+        assertEquals(0, preview.invalidItems)
+        assertEquals(BackupPreflight(2, 1, 0, 1, 2), preview.backup)
         val csv = manager.buildCsvForVault(vault.id)
         val csvResult = importCsvAndAcknowledge(csv, "", ImportConflictStrategy.KEEP_BOTH)
         assertEquals(1, csvResult.imported)
@@ -110,10 +117,231 @@ class BackupManagerTest {
     }
 
     @Test fun unsupportedBackupVersionsFailBeforeAuthenticationWork() = runBlocking {
-        assertThrows(IllegalArgumentException::class.java) { runBlocking {
+        assertThrows(UnsupportedBackupVersionException::class.java) { runBlocking {
             manager.previewJsonBackup("""{"format":"offline-vault-backup","version":99,"encrypted":true,"salt":"x","data":"x"}""", "Synthetic")
         } }
         Unit
+    }
+
+    @Test fun oversizedBackupFailsAtTheParserBoundary() = runBlocking {
+        val oversized = " ".repeat(com.offlinevault.utils.FileIo.MAX_IMPORT_BYTES + 1)
+        val error = assertThrows(IllegalArgumentException::class.java) {
+            runBlocking { manager.previewJsonBackup(oversized, "synthetic-backup") }
+        }
+        assertTrue(error.message.orEmpty().contains("10 MB"))
+    }
+
+    @Test fun backupWithOnlyInvalidCredentialsDoesNotCreateVaults() = runBlocking {
+        val synthetic = BackupData(
+            listOf(BackupVault("synthetic-vault", "Synthetic vault", "lock")),
+            listOf(BackupItem("synthetic-vault", "x".repeat(513), "user", "synthetic", "", emptyList(), ""))
+        )
+        val secret = "SyntheticBackupPassword"
+        val wrapper = syntheticBackup(synthetic, secret, version = 2)
+        assertEquals(false, manager.previewJsonBackup(wrapper, secret).canConfirm)
+        val result = importJsonAndAcknowledge(wrapper, secret)
+        assertEquals(1, result.failed)
+        assertEquals(0, result.createdVaults)
+        assertTrue(vaultRepository.allOnce().isEmpty())
+    }
+
+    @Test fun folderBackupRestoresMembershipAndEmptyFoldersUnderAnotherDek() = runBlocking {
+        val localVaults = InMemoryVaultDao()
+        val localFolders = InMemoryFolderDao()
+        val localPasswords = InMemoryPasswordDao()
+        val vaults = VaultRepository(localVaults)
+        val passwords = PasswordRepository(localPasswords, folderDao = localFolders)
+        val folders = FolderRepository(localFolders, localVaults)
+        val versionedBackup = BackupManager(vaults, passwords, folders = folders)
+        val vault = vaults.create("Synthetic vault", "lock")
+        val generation = SessionManager.requireActiveSession()
+        val folder = folders.create(vault.id, "Synthetic folder", generation)
+        folders.create(vault.id, "Unused synthetic folder", generation)
+        assertThrows(com.offlinevault.data.repository.DuplicateFolderNameException::class.java) {
+            runBlocking { folders.create(vault.id, " synthetic FOLDER ", generation) }
+        }
+        val item = passwords.save(null, vault.id, "Synthetic", "user", "synthetic old",
+            "https://example.test", listOf("tag"), "note", destinationFolderId = folder)
+        passwords.save(item, vault.id, "Synthetic", "user", "synthetic current",
+            "https://example.test", listOf("tag"), "note")
+        assertEquals(folder, localPasswords.getById(item)?.folderId)
+        assertTrue(!localFolders.find(vault.id, folder)!!.encryptedName.contains("Synthetic folder"))
+        val secret = "SyntheticBackupPassword"
+        val encrypted = versionedBackup.buildEncryptedJsonBackup(secret)
+        assertTrue(!encrypted.contains("Synthetic folder"))
+        assertEquals(3, versionedBackup.previewJsonBackup(encrypted, secret).backup?.version)
+        assertThrows(java.security.GeneralSecurityException::class.java) {
+            runBlocking { versionedBackup.previewJsonBackup(encrypted, "Incorrect synthetic password") }
+        }
+        val downgraded = com.google.gson.JsonParser.parseString(encrypted).asJsonObject.apply { addProperty("version", 2) }
+        assertThrows(java.security.GeneralSecurityException::class.java) {
+            runBlocking { versionedBackup.previewJsonBackup(downgraded.toString(), secret) }
+        }
+
+        SessionManager.lock()
+        SessionManager.unlock(CryptoManager.newDataEncryptionKey())
+        val targetVaults = InMemoryVaultDao()
+        val targetFolders = InMemoryFolderDao()
+        val targetPasswords = InMemoryPasswordDao()
+        val restoredFolders = FolderRepository(targetFolders, targetVaults)
+        val restoredPasswords = PasswordRepository(targetPasswords, folderDao = targetFolders)
+        val restore = BackupManager(VaultRepository(targetVaults), restoredPasswords, folders = restoredFolders)
+        val preview = restore.previewJsonBackup(encrypted, secret)
+        assertEquals(2, preview.backup?.newFolderCount)
+        val imported = restore.importJsonBackup(encrypted, secret).also(restore::acknowledgeImportResult)
+        assertEquals(2, imported.createdFolders)
+        assertEquals(1, imported.imported)
+        val containing = restoredFolders.allForBackup().single { it.name == "Synthetic folder" }
+        val importedRow = targetPasswords.getAllOnce().single()
+        assertNotEquals(folder, containing.id)
+        assertEquals(containing.id, importedRow.folderId)
+        assertEquals("synthetic current", restoredPasswords.getDecrypted(importedRow.id)?.password)
+        assertEquals("synthetic old", restoredPasswords.history(importedRow.id).single().password)
+        val repeated = restore.importJsonBackup(encrypted, secret).also(restore::acknowledgeImportResult)
+        assertEquals(0, repeated.createdFolders)
+        assertEquals(2, targetFolders.allOnce().size)
+
+        val legacy = syntheticBackup(BackupData(listOf(BackupVault(vault.id, "Synthetic vault", "lock")),
+            listOf(BackupItem(vault.id, "Synthetic", "user", "updated from v2", "https://example.test", emptyList(), ""))),
+            secret, version = 2)
+        val updated = restore.importJsonBackup(legacy, secret, ImportConflictStrategy.OVERWRITE)
+            .also(restore::acknowledgeImportResult)
+        assertEquals(1, updated.updated)
+        assertEquals(containing.id, targetPasswords.getById(importedRow.id)?.folderId)
+        assertEquals("updated from v2", restoredPasswords.getDecrypted(importedRow.id)?.password)
+
+        // In v3, an omitted folderId explicitly means unfiled. In v2 it meant unknown.
+        val unfiled = syntheticBackup(BackupData(listOf(BackupVault(vault.id, "Synthetic vault", "lock")),
+            listOf(BackupItem(vault.id, "Synthetic", "user", "updated from v3", "https://example.test", emptyList(), "")),
+            listOf(BackupFolder("backup-folder", vault.id, "Synthetic folder"))),
+            secret, version = 3)
+        val replaced = restore.importJsonBackup(unfiled, secret, ImportConflictStrategy.OVERWRITE)
+        assertEquals(1, replaced.updated)
+        assertEquals(null, targetPasswords.getById(importedRow.id)?.folderId)
+        assertEquals(2, targetFolders.allOnce().size)
+    }
+
+    @Test fun folderOnlyBackupCanRestoreIntoAnExistingVault() = runBlocking {
+        val dao = InMemoryVaultDao()
+        val sourceFolders = FolderRepository(InMemoryFolderDao(), dao)
+        val vaults = VaultRepository(dao)
+        val vault = vaults.create("Synthetic", "lock")
+        sourceFolders.create(vault.id, "An empty folder", SessionManager.requireActiveSession())
+        val secret = "SyntheticBackupPassword"
+        val encrypted = BackupManager(vaults, passwordRepository, folders = sourceFolders).buildEncryptedJsonBackup(secret)
+        val destinationFolders = FolderRepository(InMemoryFolderDao(), dao)
+        val restore = BackupManager(vaults, passwordRepository, folders = destinationFolders)
+        assertTrue(restore.previewJsonBackup(encrypted, secret).canConfirm)
+        val result = restore.importJsonBackup(encrypted, secret)
+        assertEquals(0, result.createdVaults)
+        assertEquals(0, result.imported)
+        assertEquals(1, result.createdFolders)
+        assertEquals("An empty folder", destinationFolders.allForBackup().single().name)
+    }
+
+    @Test fun backupRejectsFolderMembershipOutsideItsVaultBeforeWriting() = runBlocking {
+        val vaults = InMemoryVaultDao()
+        val folderDao = InMemoryFolderDao()
+        val restore = BackupManager(VaultRepository(vaults), passwordRepository, folders = FolderRepository(folderDao, vaults))
+        val secret = "SyntheticBackupPassword"
+        val payload = BackupData(
+            listOf(BackupVault("source", "Synthetic source", "lock"), BackupVault("other", "Other synthetic", "lock")),
+            listOf(BackupItem("other", "Synthetic", "user", "synthetic", "", emptyList(), "", folderId = "folder")),
+            listOf(BackupFolder("folder", "source", "Synthetic folder"))
+        )
+        val backup = syntheticBackup(payload, secret, version = 3)
+        assertThrows(IllegalArgumentException::class.java) { runBlocking { restore.previewJsonBackup(backup, secret) } }
+        assertTrue(restore.importJsonBackup(backup, secret).errors.isNotEmpty())
+        assertEquals(0, vaults.getAllVaultsOnce().size)
+        assertEquals(0, folderDao.allOnce().size)
+        assertEquals(0, passwordDao.getAllOnce().size)
+    }
+
+    private fun syntheticBackup(data: BackupData, password: String, version: Int): String {
+        val gson = com.google.gson.Gson()
+        val plain = gson.toJson(data).toByteArray()
+        val salt = CryptoManager.newSalt()
+        val chars = password.toCharArray()
+        val key = try { CryptoManager.deriveKey(chars, salt, 100_000) } finally { chars.fill('\u0000') }
+        try {
+            val aad = if (version == 3) "offline-vault-backup:v3".toByteArray() else null
+            val blob = CryptoManager.encrypt(key, plain, aad)
+            try {
+                return gson.toJson(EncryptedBackup(version = version, salt = CryptoManager.encode(salt),
+                    data = CryptoManager.encode(blob), iterations = 100_000))
+            } finally { blob.fill(0) }
+        } finally {
+            plain.fill(0)
+            salt.fill(0)
+            CryptoManager.destroyKey(key)
+        }
+    }
+
+    @Test fun encryptedExportDoesNotReplaceUnreadableVaultMetadata() = runBlocking {
+        val dao = InMemoryVaultDao()
+        val vaults = VaultRepository(dao)
+        val vault = vaults.create("Synthetic", "lock")
+        val stored = requireNotNull(dao.getById(vault.id))
+        // This is valid encrypted metadata, but not for the row it was stored on.
+        dao.update(stored.copy(name = EncryptedField.encrypt("Different vault", "vault:other:name")))
+
+        assertEquals("密码库", vaults.allOnce().single().name)
+        assertThrows(IllegalArgumentException::class.java) {
+            runBlocking { BackupManager(vaults, passwordRepository).buildEncryptedJsonBackup("SyntheticBackupPassword") }
+        }
+        assertEquals(stored.id, dao.getAllVaultsOnce().single().id)
+    }
+
+    @Test fun jsonRestoresHistoryUnderFreshRecordAndHistoryIdsWithAnotherDek() = runBlocking {
+        val vault = vaultRepository.create("Synthetic", "lock")
+        val originalId = passwordRepository.save(null, vault.id, "Synthetic", "user", "previous secret", "https://example.test", emptyList(), "")
+        passwordRepository.save(originalId, vault.id, "Synthetic", "user", "current secret", "https://example.test", emptyList(), "")
+        val original = passwordRepository.history(originalId).single()
+        val exported = manager.buildEncryptedJsonBackup("SyntheticBackupPassword")
+        assertEquals(BackupPreflight(2, 1, 1, 0, 0),
+            manager.previewJsonBackup(exported, "SyntheticBackupPassword").backup)
+        assertTrue(!exported.contains(original.password))
+        assertTrue(!manager.buildCsvForVault(vault.id).contains(original.password))
+
+        SessionManager.lock()
+        SessionManager.unlock(CryptoManager.newDataEncryptionKey())
+        val restoredDao = InMemoryPasswordDao()
+        val restoredRepository = PasswordRepository(restoredDao)
+        val restored = BackupManager(VaultRepository(InMemoryVaultDao()), restoredRepository)
+        assertEquals(1, restored.importJsonBackup(exported, "SyntheticBackupPassword").imported)
+        val stored = restoredDao.getAllOnce().single()
+        assertNotEquals(originalId, stored.id)
+        assertEquals("current secret", restoredRepository.getDecrypted(stored.id)?.password)
+        val restoredHistory = restoredRepository.history(stored.id).single()
+        assertNotEquals(original.id, restoredHistory.id)
+        assertEquals(original.password, restoredHistory.password)
+        assertEquals(original.changedAt, restoredHistory.changedAt)
+        assertTrue(!restoredDao.historyForOnce(stored.id).single().encryptedPassword.contains(original.password))
+    }
+
+    @Test fun encryptedJsonOverwriteKeepsLocalHistoryAndMergesVersions() = runBlocking {
+        val vault = vaultRepository.create("Synthetic", "lock")
+        val sourceId = passwordRepository.save(null, vault.id, "Synthetic", "user", "source previous", "https://example.test", emptyList(), "")
+        passwordRepository.save(sourceId, vault.id, "Synthetic", "user", "source current", "https://example.test", emptyList(), "")
+        val exported = manager.buildEncryptedJsonBackup("SyntheticBackupPassword")
+
+        val targetDao = InMemoryPasswordDao()
+        val targetPasswords = PasswordRepository(targetDao)
+        val targetVaults = VaultRepository(InMemoryVaultDao())
+        targetVaults.insertImported(vault)
+        val targetId = targetPasswords.save(null, vault.id, "Synthetic", "user", "target previous", "https://example.test", emptyList(), "")
+        targetPasswords.save(targetId, vault.id, "Synthetic", "user", "target current", "https://example.test", emptyList(), "")
+        // A previous import may have restored more history than the device's default limit.
+        val olderVersions = List(12) { index -> PasswordHistoryItem("", "target archive $index", index + 1L) }
+        targetPasswords.importHistory(vault.id, targetId, olderVersions)
+        val target = BackupManager(targetVaults, targetPasswords)
+
+        val result = target.importJsonBackup(exported, "SyntheticBackupPassword", ImportConflictStrategy.OVERWRITE)
+        assertEquals(1, result.updated)
+        assertEquals("source current", targetPasswords.getDecrypted(targetId)?.password)
+        val expected = olderVersions.map { it.password }.toSet() + setOf("source previous", "target previous", "target current")
+        assertEquals(expected, targetPasswords.history(targetId).map { it.password }.toSet())
+        assertEquals(1, targetDao.getAllOnce().size)
     }
 
     @Test fun oversizedJsonExportCannotProduceAnUnrestorableBackup() = runBlocking {
@@ -184,13 +412,21 @@ class BackupManagerTest {
         val plain = com.google.gson.Gson().toJson(BackupData(listOf(BackupVault(vault.id, vault.name, vault.icon)),
             listOf(BackupItem(vault.id, "Synthetic", "u", "synthetic", "https://example.test", emptyList(), ""))))
         val salt = CryptoManager.newSalt()
-        val key = CryptoManager.deriveKey("SyntheticBackupPassword".toCharArray(), salt, 100_000)
+        val legacyPassword = "1234" // Backup creation predating the eight-character minimum.
+        val key = CryptoManager.deriveKey(legacyPassword.toCharArray(), salt, 100_000)
         val bytes = plain.toByteArray()
         try {
             val legacy = EncryptedBackup(version = 1, salt = CryptoManager.encode(salt),
                 data = CryptoManager.encryptString(key, plain), iterations = 100_000,
                 integrityHash = CryptoManager.sha256Hex(bytes))
-            assertEquals(1, manager.previewJsonBackup(com.google.gson.Gson().toJson(legacy), "SyntheticBackupPassword").totalItems)
+            val encoded = com.google.gson.Gson().toJson(legacy)
+            val preview = manager.previewJsonBackup(encoded, legacyPassword)
+            assertEquals(1, preview.totalItems)
+            assertEquals(BackupPreflight(1, 1, 0, 0, 0), preview.backup)
+            assertEquals(1, importJsonAndAcknowledge(encoded, legacyPassword).imported)
+            val restored = passwordDao.getAllOnce().single()
+            assertEquals("synthetic", passwordRepository.getDecrypted(restored.id)?.password)
+            assertEquals(emptyList<PasswordHistoryEntity>(), passwordDao.historyForOnce(restored.id))
         } finally { bytes.fill(0); salt.fill(0); CryptoManager.destroyKey(key) }
     }
 
@@ -222,6 +458,38 @@ class BackupManagerTest {
 
     @After fun tearDown() {
         SessionManager.lock()
+    }
+
+    @Test fun authenticatorDirectoryOmitsTrashedRowsAndRejectsExpiredSessions() = runBlocking {
+        val vault = vaultRepository.create("Synthetic", "lock")
+        val seed = "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ"
+        val field = com.offlinevault.data.model.CustomField(
+            label = "OTP", value = seed, type = com.offlinevault.data.model.CustomFieldType.TOTP
+        )
+        val id = passwordRepository.save(
+            null, vault.id, "Active", "user", "synthetic-password", "", emptyList(), "",
+            customFields = listOf(field)
+        )
+        val deleted = passwordRepository.save(
+            null, vault.id, "Trashed", "user", "synthetic-password", "", emptyList(), "",
+            customFields = listOf(field)
+        )
+        passwordRepository.deleteById(deleted)
+        val directory = requireNotNull(passwordRepository.observeTotpDirectory().first())
+        val account = directory.accounts.single()
+        assertEquals(id, account.passwordId)
+        assertEquals(0, directory.unreadableRecords)
+        assertTrue(seed !in directory.toString())
+        assertEquals("287082", passwordRepository.generateTotpCode(account, directory.generation, 59_000L)?.value)
+        passwordRepository.deleteById(id)
+        assertEquals(null, passwordRepository.generateTotpCode(account, directory.generation, 59_000L))
+        assertTrue(requireNotNull(passwordRepository.observeTotpDirectory().first()).accounts.isEmpty())
+        SessionManager.lock()
+        assertEquals(null, passwordRepository.observeTotpDirectory().first())
+        assertThrows(com.offlinevault.security.VaultLockedException::class.java) {
+            runBlocking { passwordRepository.generateTotpCode(account, directory.generation, 59_000L) }
+        }
+        Unit
     }
 
     @Test fun editingADeletedCredentialMustNotCreateOrModifyAnotherRecord() = runBlocking {
@@ -289,7 +557,19 @@ class BackupManagerTest {
     @Test fun encryptedStreamingBackupRoundTripsEmptyAndPopulatedVaults() = runBlocking {
         val emptyVault = vaultRepository.create("空密码库", "lock")
         val emptyBackup = manager.buildEncryptedJsonBackup("backup-pass")
-        assertEquals(0, manager.previewJsonBackup(emptyBackup, "backup-pass").totalItems)
+        val existingPreview = manager.previewJsonBackup(emptyBackup, "backup-pass")
+        assertEquals(0, existingPreview.totalItems)
+        assertTrue(!existingPreview.canConfirm)
+        val targetVaults = VaultRepository(InMemoryVaultDao())
+        val target = BackupManager(targetVaults, PasswordRepository(InMemoryPasswordDao()))
+        val newPreview = target.previewJsonBackup(emptyBackup, "backup-pass")
+        assertEquals(1, newPreview.backup?.newVaultCount)
+        assertTrue(newPreview.canConfirm)
+        assertTrue(!newPreview.copy(totalItems = 1, invalidItems = 1).canConfirm)
+        val restored = target.importJsonBackup(emptyBackup, "backup-pass")
+        assertEquals(1, restored.createdVaults)
+        assertEquals(0, restored.imported)
+        assertEquals(emptyVault.name, targetVaults.getById(emptyVault.id)?.name)
 
         passwordRepository.save(
             id = null,
@@ -557,6 +837,7 @@ class BackupManagerTest {
             note = "private"
         )
         val encrypted = requireNotNull(passwordDao.getById(id))
+        val generation = SessionManager.requireActiveSession()
         SessionManager.lock()
 
         val reads = listOf<suspend () -> Unit>(
@@ -564,7 +845,7 @@ class BackupManagerTest {
             { passwordRepository.decryptForActiveSession(encrypted) },
             { passwordRepository.history(id) },
             { passwordRepository.allDecryptedSkippingCorrupt() },
-            { passwordRepository.healthCandidatesSkippingCorrupt() },
+            { passwordRepository.healthSnapshot(generation) },
             { passwordRepository.decryptedForVault(vault.id) },
             { passwordRepository.autofillAccounts { true } },
             { vaultRepository.getById(vault.id) },
@@ -670,6 +951,28 @@ class BackupManagerTest {
         ): Int = 0
     }
 
+    private class InMemoryFolderDao : FolderDao {
+        private val rows = MutableStateFlow<List<FolderEntity>>(emptyList())
+        override fun observeByVault(vaultId: String) = rows.map { list -> list.filter { it.vaultId == vaultId } }
+        override suspend fun byVault(vaultId: String) = rows.value.filter { it.vaultId == vaultId }
+        override suspend fun allOnce() = rows.value
+        override suspend fun find(vaultId: String, id: String) = rows.value.find { it.id == id && it.vaultId == vaultId }
+        override suspend fun insert(row: FolderEntity) {
+            check(rows.value.none { it.id == row.id })
+            rows.value += row
+        }
+        override suspend fun rename(vaultId: String, id: String, name: String): Int {
+            val old = find(vaultId, id) ?: return 0
+            rows.value = rows.value.map { if (it.id == id) old.copy(encryptedName = name) else it }
+            return 1
+        }
+        override suspend fun delete(vaultId: String, id: String): Int {
+            val old = find(vaultId, id) ?: return 0
+            rows.value -= old
+            return 1
+        }
+    }
+
     private class InMemoryPasswordDao : PasswordDao {
         private val rows = MutableStateFlow<List<PasswordEntity>>(emptyList())
         private val history = MutableStateFlow<List<PasswordHistoryEntity>>(emptyList())
@@ -684,6 +987,11 @@ class BackupManagerTest {
         }
 
         override suspend fun update(item: PasswordEntity) = insert(item)
+
+        // Moves require a real Room transaction. Covered in CredentialMoveTest.
+        override suspend fun insertForMove(item: PasswordEntity) = error("Room required")
+        override suspend fun assignFolder(id: String, vaultId: String, folderId: String?): Int = error("Room required")
+        override suspend fun deleteMovedSource(id: String, vaultId: String): Int = error("Room required")
 
         override suspend fun permanentlyDeleteTrashed(id: String): Int {
             if (rows.value.none { it.id == id && it.deletedAt > 0L }) return 0
@@ -707,6 +1015,15 @@ class BackupManagerTest {
 
         override suspend fun getAllOnce(): List<PasswordEntity> =
             rows.value.filter { it.deletedAt == 0L }
+
+        override fun observeTotpSources() = rows.map { list ->
+            list.filter { it.deletedAt == 0L && it.encryptedCustomFields.isNotEmpty() }
+                .map {
+                    com.offlinevault.data.dao.TotpSourceRow(
+                        it.id, it.vaultId, it.title, it.username, it.updatedAt, it.encryptedCustomFields
+                    )
+                }
+        }
 
         override suspend fun getAllIncludingTrashedOnce(): List<PasswordEntity> = rows.value
         override fun observeTrashed(): Flow<List<PasswordEntity>> =
@@ -732,6 +1049,17 @@ class BackupManagerTest {
 
         override suspend fun restore(id: String) {
             rows.value = rows.value.map { if (it.id == id) it.copy(deletedAt = 0L) else it }
+        }
+
+        override suspend fun restoreTrashedBatch(ids: List<String>): Int {
+            var count = 0
+            rows.value = rows.value.map { row ->
+                if (row.id in ids && row.deletedAt > 0L) {
+                    count++
+                    row.copy(deletedAt = 0L)
+                } else row
+            }
+            return count
         }
 
         override suspend fun purgeTrashedOlderThan(cutoff: Long) {
@@ -764,13 +1092,17 @@ class BackupManagerTest {
             history.map { list -> list.count { it.passwordId == passwordId } }
 
         override suspend fun historyForOnce(passwordId: String): List<PasswordHistoryEntity> =
-            history.value.filter { it.passwordId == passwordId }
+            allHistoryOnce().filter { it.passwordId == passwordId }
 
-        override suspend fun allHistoryOnce(): List<PasswordHistoryEntity> = history.value
+        override suspend fun allHistoryOnce(): List<PasswordHistoryEntity> =
+            history.value.asReversed().sortedByDescending { it.changedAt }
+
+        override suspend fun deleteHistoryVersions(passwordId: String, historyIds: List<String>) {
+            history.value = history.value.filterNot { it.passwordId == passwordId && it.id in historyIds }
+        }
 
         override suspend fun pruneHistory(passwordId: String, keep: Int) {
-            val retained = history.value.filter { it.passwordId == passwordId }
-                .sortedByDescending { it.changedAt }
+            val retained = historyForOnce(passwordId)
                 .take(keep)
                 .mapTo(hashSetOf()) { it.id }
             history.value = history.value.filter { it.passwordId != passwordId || it.id in retained }

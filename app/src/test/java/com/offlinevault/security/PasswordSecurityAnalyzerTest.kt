@@ -19,6 +19,7 @@ class PasswordSecurityAnalyzerTest {
         )
 
         assertEquals(100, report.score)
+        assertEquals(SecurityScoreComponents(100, 100, 100), report.components)
         assertEquals(SecurityLevel.LOW, report.level)
         assertTrue(report.risks.isEmpty())
     }
@@ -37,6 +38,7 @@ class PasswordSecurityAnalyzerTest {
         assertEquals(SecurityLevel.CRITICAL, report.level)
         assertEquals(setOf("one", "two"), report.weakCredentialIds)
         assertEquals(setOf("one", "two"), report.reusedCredentialIds)
+        assertEquals(mapOf("one" to 2, "two" to 2), report.reuseGroupSizes)
         assertEquals(setOf("one", "two"), report.staleCredentialIds)
         assertEquals(2, report.risks.size)
     }
@@ -61,7 +63,31 @@ class PasswordSecurityAnalyzerTest {
         )
 
         assertEquals(setOf("empty"), report.weakCredentialIds)
-        assertTrue(report.score < 40)
+        assertEquals(WeakPasswordReason.EMPTY, report.weakReasons["empty"])
+        assertEquals(SecurityScoreComponents(0, 0, 0), report.components)
+        assertEquals(0, report.score)
+    }
+
+    @Test
+    fun weakReasonsDistinguishShortCommonAndOtherLowStrengthPasswords() {
+        val report = PasswordSecurityAnalyzer.analyze(
+            listOf(
+                candidate("short", "one").copy(strengthScore = 65, passwordLength = 7),
+                candidate("common", "two").copy(strengthScore = 5, isCommonWeakPassword = true),
+                candidate("weak", "three").copy(strengthScore = 32)
+            ),
+            now
+        )
+        assertEquals(
+            mapOf(
+                "short" to WeakPasswordReason.SHORT,
+                "common" to WeakPasswordReason.COMMON,
+                "weak" to WeakPasswordReason.LOW_STRENGTH
+            ),
+            report.weakReasons
+        )
+        assertEquals((report.components.length * 30 + report.components.complexity * 30 +
+            report.components.uniqueness * 20) / 80, report.score)
     }
 
     private fun candidate(id: String, fingerprint: String) = PasswordSecurityCandidate(

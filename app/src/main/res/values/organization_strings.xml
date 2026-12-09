@@ -1,0 +1,41 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="organization_cancel">取消</string>
+    <string name="organization_close">关闭</string>
+    <string name="folder_title">文件夹管理</string>
+    <string name="folder_all_items">全部条目</string>
+    <string name="folder_unfiled">未归类</string>
+    <string name="folder_filter_label">文件夹 · %1$s</string>
+    <string name="folder_empty">还没有文件夹。创建后可归类密码。</string>
+    <string name="folder_create">新建文件夹</string>
+    <string name="folder_rename">重命名文件夹</string>
+    <string name="folder_delete">删除文件夹</string>
+    <string name="folder_rename_named">重命名 %1$s</string>
+    <string name="folder_delete_named">删除 %1$s</string>
+    <string name="folder_delete_confirmation">删除“%1$s”？其中的密码不会删除，将归入“未归类”。</string>
+    <string name="folder_name">文件夹名称</string>
+    <string name="folder_duplicate">此密码库已存在同名文件夹。</string>
+    <string name="folder_mutation_failed">文件夹操作未完成，请检查当前密码库。</string>
+    <string name="folder_result_uncertain">文件夹操作结果未确认。请先核对列表，不要重复提交。</string>
+    <string name="folder_load_retry">无法读取文件夹，点击重试</string>
+    <string name="folder_save">保存</string>
+    <string name="folder_saving">正在处理…</string>
+    <string name="move_action">移动所选</string>
+    <string name="move_title">移动所选条目（%1$d）</string>
+    <string name="move_sources">来源密码库</string>
+    <string name="move_source_count">%1$s（%2$d 项）</string>
+    <string name="move_destination">目标密码库与文件夹</string>
+    <string name="move_change_vault">密码库：%1$s · 更改</string>
+    <string name="move_confirm">确认移动</string>
+    <string name="move_in_progress">正在移动…</string>
+    <string name="move_cross_vault_hint">跨库条目会在目标库重新加密，写入成功后才移除源条目。密码历史和安全字段将保留。</string>
+    <string name="move_conflict">发现同一网站或应用的相同账号。没有移动任何条目；请选择其他密码库或调整所选条目。</string>
+    <string name="move_failed">移动失败，未保留部分写入。请检查所选条目和目标是否仍然可用。</string>
+    <string name="move_result_uncertain">未能确认移动结果。请检查来源和目标密码库，不要重复提交。</string>
+    <string name="move_done">已移动 %1$d 项</string>
+    <string name="move_no_changes">所选条目已在目标位置</string>
+    <string name="move_limit">每次最多移动 %1$d 项，请减少选择。</string>
+    <string name="backup_folder_preview">文件夹 %1$d 个，其中 %2$d 个将新建</string>
+    <string name="backup_empty_organization">没有密码条目；将新建 %1$d 个密码库、%2$d 个文件夹。</string>
+    <string name="backup_folders_created">已恢复 %1$d 个新文件夹</string>
+</resources>

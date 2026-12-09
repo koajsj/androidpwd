@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="health_export_affected">%1$d entries use a weak or reused password</string>
+    <string name="health_export_description">Based on this local scan. Confirm to save a summary with no account details.</string>
+    <string name="health_export_incomplete">Some entries or protected fields could not be read. Report export is unavailable.</string>
+    <string name="health_export_action">Export summary</string>
+    <string name="health_export_writing">Writing report…</string>
+    <string name="health_export_title">Export security statistics?</string>
+    <string name="health_export_confirm_body">The unencrypted JSON file contains counts and recovery and backup status, not accounts, websites, passwords, or recovery material. Choose a trusted location. This report is not a backup.</string>
+    <string name="health_export_choose">Choose save location</string>
+    <string name="health_export_cancel">Cancel</string>
+    <string name="health_export_failed">Could not write the report. Check the save location.</string>
+    <string name="health_export_saved">Security statistics report written</string>
+    <string name="health_export_picker_unavailable">The file picker could not be opened. No report was exported.</string>
+    <string name="health_export_report_unavailable">The report expired or the scan is incomplete. Run the scan again before exporting.</string>
+</resources>

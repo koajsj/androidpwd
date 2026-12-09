@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="history_title">Password history</string>
+    <string name="history_summary">%1$d previous versions</string>
+    <string name="history_restore_failed">This version was not restored. Check that it is still readable.</string>
+    <string name="history_restored">Previous password restored</string>
+    <string name="history_already_current">Same as current password</string>
+    <string name="history_policy_failed">Could not update history retention</string>
+    <string name="history_copied">Copied. Clipboard clearing may be delayed in the background.</string>
+    <string name="history_confirm_title">Restore this password?</string>
+    <string name="history_policy">History retention</string>
+    <string name="history_confirm_body">This version will replace the current password. The current password will move into history.</string>
+    <string name="history_policy_explanation">Set the history limit per entry. On its next password change, versions beyond the limit will be removed.</string>
+    <string name="history_policy_count">Keep %1$d versions</string>
+    <string name="history_policy_current">Limit: %1$d versions</string>
+    <string name="history_read_failed">Some history could not be read. Any readable versions are shown below.</string>
+    <string name="history_empty">No previous passwords.</string>
+    <string name="history_hide">Hide previous password</string>
+    <string name="history_reveal">Show previous password</string>
+    <string name="history_copy">Copy previous password</string>
+    <string name="history_restore">Restore password</string>
+    <string name="history_close">Close</string>
+    <string name="history_cancel">Cancel</string>
+</resources>

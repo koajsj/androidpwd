@@ -1,0 +1,32 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="backup_preflight_authenticated">加密備份已通過驗證 · 檔案版本 %1$d · %2$d 個密碼庫</string>
+    <string name="backup_vaults_created">已還原 %1$d 個新密碼庫。</string>
+    <string name="backup_preflight_contents">有效記錄包含 %1$d 筆歷史密碼、%2$d 個 TOTP 設定、%3$d 個自訂欄位（含 TOTP）</string>
+    <string name="backup_file_verified">加密備份已儲存並讀回核對。請妥善保管備份及密碼。</string>
+    <string name="backup_file_unverified">檔案已寫入，但無法確認實際儲存內容。請從匯入入口預檢此檔案，確認可讀後再使用。</string>
+    <string name="backup_migration_title">離線裝置移轉</string>
+    <string name="backup_migration_subtitle">用加密備份在兩台裝置之間移轉密碼庫</string>
+    <string name="backup_migration_steps">1. 在舊裝置建立加密備份，儲存至可信的本機位置，並另外保管備份密碼。\n\n2. 透過 USB 或其他可信的離線方式將檔案移轉至新裝置。請勿使用明文 CSV 或公開分享。\n\n3. 在新裝置設定並解鎖密碼庫，選擇備份、輸入備份密碼，檢查版本及衝突預覽，再確認匯入。\n\n4. 對照匯入結果核對重要記錄、歷史密碼及 TOTP。確認新裝置可用前，請保留舊裝置的資料和備份。</string>
+    <string name="backup_migration_source">舊裝置：建立加密備份</string>
+    <string name="backup_migration_target">新裝置：選擇加密備份</string>
+    <string name="backup_migration_paste_backup">新裝置：貼上加密備份</string>
+    <string name="backup_migration_encrypted_only">裝置移轉只接受加密備份。如要匯入 CSV，請使用一般匯入入口。</string>
+    <string name="backup_migration_review">核對移轉結果</string>
+    <string name="backup_migration_review_hint">請在新裝置核對密碼庫、資料夾、重要記錄、歷史密碼及 TOTP。寫入統計無法證明已完整還原。核對前請勿刪除舊裝置的資料或備份。</string>
+    <string name="backup_migration_close">關閉</string>
+    <string name="backup_import_review">核對匯入結果</string>
+    <string name="backup_import_review_hint">請在目標密碼庫核對項目，必要時先取消篩選。已寫入的內容請勿重複匯入。關閉後可從任一匯入入口重新開啟回執，重新啟動也不會解除暫停。確認只會結束本次核對，不會自動重試；確認未寫入後才重新選擇原檔案。</string>
+    <string name="backup_import_review_confirm">我已核對</string>
+    <string name="backup_import_review_failed">無法儲存核對狀態。請再次點選「我已核對」，或關閉後從匯入入口重新核對。</string>
+    <string name="backup_import_skip_hint">在同一密碼庫內比對檔案提供的內容，包括沒有網址的備註和 TOTP；同名但內容不同的項目會保留。</string>
+    <string name="backup_import_skip_summary">預計新增 %1$d 個項目，略過 %2$d 個重複項目。</string>
+    <string name="backup_import_overwrite_summary">只覆寫目標密碼庫內唯一符合的帳號。沒有符合時新增，有多個符合時略過。找不到原密碼庫的項目不會覆寫既有項目。</string>
+    <string name="backup_import_review_unavailable">無法讀取上次匯入的核對狀態，暫時無法開始匯入。請重試。</string>
+    <string name="backup_import_preview_in_progress">目前的匯入尚未完成，請稍候。</string>
+    <string name="backup_import_file_manager">改用檔案管理員</string>
+    <string name="backup_import_picker_unavailable">沒有能開啟檔案選擇的應用程式，已切換至貼上匯入。</string>
+    <string name="backup_import_picker_no_file">未收到可讀取的檔案。請改用檔案管理員，從本機「下載」資料夾選擇，或使用貼上匯入。</string>
+    <string name="backup_import_file_unreadable">無法讀取檔案，或檔案超過 10 MB。請重新選擇本機檔案、改用檔案管理員，或貼上匯入。</string>
+    <string name="backup_import_locked">密碼庫已鎖定，請解鎖後重新匯入。</string>
+</resources>

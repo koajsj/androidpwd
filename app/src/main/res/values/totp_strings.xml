@@ -1,0 +1,28 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="totp_title">验证器</string>
+    <string name="totp_back">返回</string>
+    <string name="totp_clock_hint">使用系统时间离线生成验证码。若验证码不被接受，请检查系统是否启用了自动设置时间。</string>
+    <string name="totp_empty_title">暂无验证码</string>
+    <string name="totp_empty_body">可在密码详情的编辑页面添加 TOTP 字段。</string>
+    <string name="totp_unreadable">部分安全字段无法读取：%1$d 条记录。请在原密码条目中检查。</string>
+    <string name="totp_load_failed">无法读取验证码列表，请重试。</string>
+    <string name="totp_retry">重试</string>
+    <string name="totp_refreshing">即将更新</string>
+    <string name="totp_remaining">%1$d 秒后更新</string>
+    <string name="totp_show">显示</string>
+    <string name="totp_hide">隐藏</string>
+    <string name="totp_copy">复制验证码</string>
+    <string name="totp_edit_account">编辑所属账号</string>
+    <string name="totp_code">验证码</string>
+    <string name="totp_copied">已复制验证码；后台清除可能延迟</string>
+    <string name="totp_copy_failed">复制失败，请重试</string>
+    <string name="totp_generate_failed">无法生成验证码，请检查系统时间或账号配置</string>
+    <string name="totp_invalid_config">配置无效，请输入有效的 Base32 密钥或 TOTP 配置。</string>
+    <string name="totp_delete_title">删除此验证码？</string>
+    <string name="totp_delete_body">保存账号后，该验证码配置将移除。请先确认仍可登录该账号。</string>
+    <string name="totp_delete">删除</string>
+    <string name="totp_cancel">取消</string>
+    <string name="totp_loading">正在读取验证码</string>
+    <string name="totp_second_factor_hint">与密码同时存放并不构成独立的第二因素。</string>
+</resources>

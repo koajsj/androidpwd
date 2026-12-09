@@ -9,9 +9,35 @@ import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
+import java.util.UUID
 
 @RunWith(AndroidJUnit4::class)
 class PendingAutofillSaveTest {
+    @Test
+    fun staleConfirmationAndDiscardCannotConsumeSomeoneElsesCapture() {
+        val first = PendingAutofillSave.Capture("https://synthetic.example", "first", "synthetic", requester = "com.example.app")
+        val second = first.copy(username = "second")
+        assertTrue(PendingAutofillSave.set(first))
+        assertTrue(PendingAutofillSave.set(second))
+        val preview = checkNotNull(PendingAutofillSave.preview())
+        assertSame(first.receipt, preview.receipt)
+        assertEquals(first.requester, preview.requester)
+        assertTrue(PendingAutofillSave.discard(preview.receipt))
+        assertNull(PendingAutofillSave.claim(preview.receipt))
+        assertEquals(second, PendingAutofillSave.claim(second.receipt))
+        assertNull(PendingAutofillSave.preview())
+    }
+
+    @Test
+    fun systemSaveRequestCannotBeStagedAgainAfterDiscard() {
+        val capture = PendingAutofillSave.Capture("https://synthetic.example", "user", "synthetic")
+        val token = UUID.randomUUID().toString()
+        assertEquals(PendingAutofillSave.StageResult.QUEUED, PendingAutofillSave.stage(capture, token))
+        assertTrue(PendingAutofillSave.discard(capture.receipt))
+        assertEquals(PendingAutofillSave.StageResult.DUPLICATE, PendingAutofillSave.stage(capture, token))
+        assertNull(PendingAutofillSave.preview())
+    }
+
     @Test
     fun anInFlightCaptureCanRetryEvenIfNewCapturesFilledTheQueue() {
         val older = PendingAutofillSave.Capture("https://synthetic.example", "older", "synthetic")

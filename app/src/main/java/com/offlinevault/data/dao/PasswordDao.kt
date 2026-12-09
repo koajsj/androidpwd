@@ -10,6 +10,16 @@ import com.offlinevault.data.model.PasswordEntity
 import com.offlinevault.data.model.PasswordHistoryEntity
 import kotlinx.coroutines.flow.Flow
 
+/** Ciphertext-only projection for the authenticator directory, not a persisted entity. */
+data class TotpSourceRow(
+    val id: String,
+    val vaultId: String,
+    val title: String,
+    val username: String,
+    val updatedAt: Long,
+    val encryptedCustomFields: String
+)
+
 @Dao
 interface PasswordDao {
 
@@ -21,6 +31,16 @@ interface PasswordDao {
 
     @Update
     suspend fun update(item: PasswordEntity)
+
+    /** Moves never replace an existing ID (REPLACE would cascade-delete its history). */
+    @Insert
+    suspend fun insertForMove(item: PasswordEntity)
+
+    @Query("UPDATE passwords SET folderId = :folderId WHERE id = :id AND vaultId = :vaultId AND deletedAt = 0")
+    suspend fun assignFolder(id: String, vaultId: String, folderId: String?): Int
+
+    @Query("DELETE FROM passwords WHERE id = :id AND vaultId = :vaultId AND deletedAt = 0")
+    suspend fun deleteMovedSource(id: String, vaultId: String): Int
 
     @Transaction
     suspend fun updateBatch(items: List<PasswordEntity>) {
@@ -36,9 +56,11 @@ interface PasswordDao {
     suspend fun updateWithHistory(
         item: PasswordEntity,
         historyEntry: PasswordHistoryEntity?,
-        historyKeep: Int
+        historyKeep: Int,
+        supersededHistoryIds: List<String> = emptyList()
     ) {
         if (historyEntry != null) {
+            for (ids in supersededHistoryIds.chunked(900)) deleteHistoryVersions(item.id, ids)
             insertHistory(historyEntry)
             pruneHistory(item.id, historyKeep)
         }
@@ -64,6 +86,12 @@ interface PasswordDao {
     @Query("SELECT * FROM passwords WHERE deletedAt = 0")
     suspend fun getAllOnce(): List<PasswordEntity>
 
+    @Query(
+        "SELECT id, vaultId, title, username, updatedAt, encryptedCustomFields FROM passwords " +
+            "WHERE deletedAt = 0 AND encryptedCustomFields != ''"
+    )
+    fun observeTotpSources(): Flow<List<TotpSourceRow>>
+
     /** Includes recycle-bin rows so legacy encryption migration cannot leave them in plaintext. */
     @Query("SELECT * FROM passwords")
     suspend fun getAllIncludingTrashedOnce(): List<PasswordEntity>
@@ -85,6 +113,9 @@ interface PasswordDao {
 
     @Query("UPDATE passwords SET deletedAt = 0 WHERE id = :id")
     suspend fun restore(id: String)
+
+    @Query("UPDATE passwords SET deletedAt = 0 WHERE id IN (:ids) AND deletedAt > 0")
+    suspend fun restoreTrashedBatch(ids: List<String>): Int
 
     /** Permanently removes trashed rows older than [cutoff]; active rows are never touched. */
     @Query("DELETE FROM passwords WHERE deletedAt > 0 AND deletedAt < :cutoff")
@@ -111,18 +142,21 @@ interface PasswordDao {
     @Query("SELECT COUNT(*) FROM password_history WHERE passwordId = :passwordId")
     fun historyCount(passwordId: String): Flow<Int>
 
-    @Query("SELECT * FROM password_history WHERE passwordId = :passwordId ORDER BY changedAt DESC")
+    @Query("SELECT * FROM password_history WHERE passwordId = :passwordId ORDER BY changedAt DESC, rowid DESC")
     suspend fun historyForOnce(passwordId: String): List<PasswordHistoryEntity>
 
     /** Raw history rows for the unlock-time integrity sweep. */
-    @Query("SELECT * FROM password_history")
+    @Query("SELECT * FROM password_history ORDER BY changedAt DESC, rowid DESC")
     suspend fun allHistoryOnce(): List<PasswordHistoryEntity>
+
+    @Query("DELETE FROM password_history WHERE passwordId = :passwordId AND id IN (:historyIds)")
+    suspend fun deleteHistoryVersions(passwordId: String, historyIds: List<String>)
 
     /** Keeps only the [keep] most-recent history rows for a credential, deleting older ones. */
     @Query(
         "DELETE FROM password_history WHERE passwordId = :passwordId AND id NOT IN (" +
             "SELECT id FROM password_history WHERE passwordId = :passwordId " +
-            "ORDER BY changedAt DESC LIMIT :keep)"
+            "ORDER BY changedAt DESC, rowid DESC LIMIT :keep)"
     )
     suspend fun pruneHistory(passwordId: String, keep: Int)
 

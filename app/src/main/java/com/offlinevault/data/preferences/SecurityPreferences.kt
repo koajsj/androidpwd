@@ -42,6 +42,10 @@ class SecurityPreferences(private val context: Context) {
         private const val DEFAULT_CLIPBOARD_CLEAR_SECONDS = 10
         private const val MIN_CLIPBOARD_CLEAR_SECONDS = 5
         private const val MAX_CLIPBOARD_CLEAR_SECONDS = 60
+
+        const val DEFAULT_PASSWORD_HISTORY_KEEP = 10
+        const val MAX_PASSWORD_HISTORY_KEEP = 50
+        val PASSWORD_HISTORY_KEEP_OPTIONS = listOf(5, DEFAULT_PASSWORD_HISTORY_KEEP, 20, MAX_PASSWORD_HISTORY_KEEP)
     }
 
     private object Keys {
@@ -75,7 +79,9 @@ class SecurityPreferences(private val context: Context) {
         val CLIPBOARD_CLEAR_SECONDS = intPreferencesKey("clipboard_clear_seconds")
         val AUTOFILL_BANNER_DISMISSED = booleanPreferencesKey("autofill_banner_dismissed")
         val HEALTH_CHECK_ENABLED = booleanPreferencesKey("health_check_enabled")
+        val PASSWORD_HISTORY_KEEP = intPreferencesKey("password_history_keep")
         val LAST_BACKUP_WRITTEN_AT = longPreferencesKey("last_backup_written_at")
+        val PENDING_IMPORT_REVIEW = stringPreferencesKey("pending_import_review")
 
         val FAILED_ATTEMPTS = intPreferencesKey("failed_attempts")
         val LAST_FAILED_AT = longPreferencesKey("last_failed_at")
@@ -92,6 +98,30 @@ class SecurityPreferences(private val context: Context) {
 
     suspend fun recordBackupWritten() {
         context.dataStore.edit { it[Keys.LAST_BACKUP_WRITTEN_AT] = System.currentTimeMillis() }
+    }
+
+    // Only an opaque per-operation ID. Never store the source path, password, or backup content.
+    internal suspend fun pendingImportReview(): String? =
+        context.dataStore.data.first()[Keys.PENDING_IMPORT_REVIEW]
+
+    internal suspend fun markImportForReview(receipt: String, generation: Long) {
+        context.dataStore.edit { settings ->
+            SessionManager.withActiveSessionNow(generation) {
+                check(settings[Keys.PENDING_IMPORT_REVIEW] == null) { "An import still needs review" }
+                settings[Keys.PENDING_IMPORT_REVIEW] = receipt
+            }
+        }
+    }
+
+    /** Omit [generation] only when clearing the matching marker after a known rollback. */
+    internal suspend fun clearImportReview(receipt: String, generation: Long? = null) {
+        context.dataStore.edit { settings ->
+            fun clearMatchingReceipt() {
+                if (settings[Keys.PENDING_IMPORT_REVIEW] == receipt) settings.remove(Keys.PENDING_IMPORT_REVIEW)
+            }
+            if (generation == null) clearMatchingReceipt()
+            else SessionManager.withActiveSessionNow(generation, ::clearMatchingReceipt)
+        }
     }
 
     val initializedFlow: Flow<Boolean> =
@@ -294,6 +324,13 @@ class SecurityPreferences(private val context: Context) {
 
     // ---- User settings -----------------------------------------------------
 
+    /** Admit the mutation in DataStore's edit, not when the UI starts waiting for it. */
+    private suspend fun editSecuritySetting(generation: Long, update: (MutablePreferences) -> Unit) {
+        context.dataStore.edit { settings ->
+            SessionManager.withActiveSessionNow(generation) { update(settings) }
+        }
+    }
+
     // Auto-lock delay in SECONDS. Older installs stored whole minutes under AUTO_LOCK_MINUTES; when the
     // new key is absent we fall back to that value (× 60) so existing users keep their setting.
     private fun Preferences.autoLockSeconds(): Int =
@@ -303,25 +340,22 @@ class SecurityPreferences(private val context: Context) {
     val autoLockSecondsFlow: Flow<Int> =
         context.dataStore.data.map { it.autoLockSeconds() }.catch { emit(DEFAULT_AUTO_LOCK_SECONDS) }
 
-    suspend fun setAutoLockSeconds(value: Int) {
-        context.dataStore.edit {
+    suspend fun setAutoLockSeconds(value: Int, generation: Long) =
+        editSecuritySetting(generation) {
             it[Keys.AUTO_LOCK_SECONDS] = value.coerceIn(MIN_AUTO_LOCK_SECONDS, MAX_AUTO_LOCK_SECONDS)
         }
-    }
 
     val lockOnScreenOffFlow: Flow<Boolean> =
         context.dataStore.data.map { it[Keys.LOCK_ON_SCREEN_OFF] ?: false }.catch { emit(false) }
 
-    suspend fun setLockOnScreenOff(value: Boolean) {
-        context.dataStore.edit { it[Keys.LOCK_ON_SCREEN_OFF] = value }
-    }
+    suspend fun setLockOnScreenOff(value: Boolean, generation: Long) =
+        editSecuritySetting(generation) { it[Keys.LOCK_ON_SCREEN_OFF] = value }
 
     val screenshotBlockedFlow: Flow<Boolean> =
         context.dataStore.data.map { it[Keys.SCREENSHOT_BLOCKED] ?: true }.catch { emit(true) }
 
-    suspend fun setScreenshotBlocked(value: Boolean) {
-        context.dataStore.edit { it[Keys.SCREENSHOT_BLOCKED] = value }
-    }
+    suspend fun setScreenshotBlocked(value: Boolean, generation: Long) =
+        editSecuritySetting(generation) { it[Keys.SCREENSHOT_BLOCKED] = value }
 
     private fun sanitizeClipboardClearSeconds(value: Int): Int =
         if (value < MIN_CLIPBOARD_CLEAR_SECONDS) DEFAULT_CLIPBOARD_CLEAR_SECONDS
@@ -333,11 +367,10 @@ class SecurityPreferences(private val context: Context) {
     val clipboardClearSecondsFlow: Flow<Int> =
         context.dataStore.data.map { it.clipboardClearSeconds() }.catch { emit(DEFAULT_CLIPBOARD_CLEAR_SECONDS) }
 
-    suspend fun setClipboardClearSeconds(value: Int) {
-        context.dataStore.edit {
+    suspend fun setClipboardClearSeconds(value: Int, generation: Long) =
+        editSecuritySetting(generation) {
             it[Keys.CLIPBOARD_CLEAR_SECONDS] = sanitizeClipboardClearSeconds(value)
         }
-    }
 
     /** Whether the user permanently dismissed the home-screen autofill enablement banner. */
     val autofillBannerDismissedFlow: Flow<Boolean> =
@@ -353,6 +386,20 @@ class SecurityPreferences(private val context: Context) {
 
     suspend fun setHealthCheckEnabled(value: Boolean) {
         context.dataStore.edit { it[Keys.HEALTH_CHECK_ENABLED] = value }
+    }
+
+    /** null signals an unavailable store, not permission to trim data to a smaller fallback. */
+    val passwordHistoryKeepFlow: Flow<Int?> = context.dataStore.data
+        .map<Preferences, Int?> { prefs ->
+            val stored = prefs[Keys.PASSWORD_HISTORY_KEEP] ?: DEFAULT_PASSWORD_HISTORY_KEEP
+            stored.takeIf { it in PASSWORD_HISTORY_KEEP_OPTIONS }
+        }.catch { emit(null) }
+
+    suspend fun setPasswordHistoryKeep(value: Int, generation: Long) {
+        require(value in PASSWORD_HISTORY_KEEP_OPTIONS)
+        context.dataStore.edit { prefs ->
+            SessionManager.withActiveSessionNow(generation) { prefs[Keys.PASSWORD_HISTORY_KEEP] = value }
+        }
     }
 
     // ---- Failed unlock tracking (brute force delay) ------------------------

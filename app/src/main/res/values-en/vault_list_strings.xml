@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="list_select_visible">Select all results</string>
+    <string name="list_actions">Vault actions</string>
+    <string name="list_open_health">Security center</string>
+    <string name="list_open_totp">Verification codes</string>
+    <string name="list_lock_now">Lock now</string>
+    <string name="list_search_label">Search passwords</string>
+    <string name="list_recently_changed">Changed in last 30 days</string>
+    <string name="list_clear_filters">Clear search and filters</string>
+    <string name="trash_confirm_restore">Confirm restore</string>
+    <string name="trash_restore_selection">Restore selection</string>
+    <string name="trash_restore_title">Restore %1$d items?</string>
+    <string name="trash_restore_explanation">The selected credentials will return to their original vaults.</string>
+    <string name="trash_restore_success">Restored %1$d items</string>
+    <string name="trash_restore_empty">No selected items could be restored</string>
+    <string name="trash_select">Select</string>
+</resources>

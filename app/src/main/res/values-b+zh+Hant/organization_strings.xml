@@ -1,0 +1,41 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="organization_cancel">取消</string>
+    <string name="organization_close">關閉</string>
+    <string name="folder_title">資料夾管理</string>
+    <string name="folder_all_items">所有項目</string>
+    <string name="folder_unfiled">未分類</string>
+    <string name="folder_filter_label">資料夾 · %1$s</string>
+    <string name="folder_empty">尚未建立資料夾。建立後即可整理密碼。</string>
+    <string name="folder_create">新增資料夾</string>
+    <string name="folder_rename">重新命名資料夾</string>
+    <string name="folder_delete">刪除資料夾</string>
+    <string name="folder_rename_named">重新命名 %1$s</string>
+    <string name="folder_delete_named">刪除 %1$s</string>
+    <string name="folder_delete_confirmation">要刪除「%1$s」嗎？其中的密碼不會刪除，將移至「未分類」。</string>
+    <string name="folder_name">資料夾名稱</string>
+    <string name="folder_duplicate">此密碼庫已存在同名資料夾。</string>
+    <string name="folder_mutation_failed">資料夾操作尚未完成，請檢查目前的密碼庫。</string>
+    <string name="folder_result_uncertain">無法確認資料夾操作結果。請先核對清單，不要重複提交。</string>
+    <string name="folder_load_retry">無法讀取資料夾，點選重試</string>
+    <string name="folder_save">儲存</string>
+    <string name="folder_saving">正在處理…</string>
+    <string name="move_action">移動所選項目</string>
+    <string name="move_title">移動所選項目（%1$d）</string>
+    <string name="move_sources">來源密碼庫</string>
+    <string name="move_source_count">%1$s（%2$d 項）</string>
+    <string name="move_destination">目的地密碼庫與資料夾</string>
+    <string name="move_change_vault">密碼庫：%1$s · 變更</string>
+    <string name="move_confirm">確認移動</string>
+    <string name="move_in_progress">正在移動…</string>
+    <string name="move_cross_vault_hint">跨庫項目會在目的地重新加密，寫入成功後才移除來源項目。密碼歷程與安全欄位將保留。</string>
+    <string name="move_conflict">發現相同網站或應用程式的相同帳號。未移動任何項目，請選擇其他密碼庫或調整所選項目。</string>
+    <string name="move_failed">移動失敗，未保留部分寫入。請檢查所選項目與目的地是否仍然可用。</string>
+    <string name="move_result_uncertain">無法確認移動結果。請檢查來源與目的地密碼庫，不要重複提交。</string>
+    <string name="move_done">已移動 %1$d 項</string>
+    <string name="move_no_changes">所選項目已在目的地</string>
+    <string name="move_limit">每次最多移動 %1$d 項，請減少所選項目。</string>
+    <string name="backup_folder_preview">資料夾共 %1$d 個，將建立 %2$d 個</string>
+    <string name="backup_empty_organization">沒有密碼項目；將建立 %1$d 個密碼庫、%2$d 個資料夾。</string>
+    <string name="backup_folders_created">已還原 %1$d 個新資料夾</string>
+</resources>

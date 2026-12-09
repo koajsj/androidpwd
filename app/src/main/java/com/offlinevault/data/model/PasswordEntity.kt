@@ -19,9 +19,15 @@ import java.util.UUID
             parentColumns = ["id"],
             childColumns = ["vaultId"],
             onDelete = ForeignKey.CASCADE
+        ),
+        ForeignKey(
+            entity = FolderEntity::class,
+            parentColumns = ["id"],
+            childColumns = ["folderId"],
+            onDelete = ForeignKey.SET_NULL
         )
     ],
-    indices = [Index("vaultId")]
+    indices = [Index("vaultId"), Index("folderId")]
 )
 data class PasswordEntity(
     @PrimaryKey val id: String = UUID.randomUUID().toString(),
@@ -40,5 +46,6 @@ data class PasswordEntity(
     val deletedAt: Long = 0L,
     // Pinned/favorite flag. Favorites sort to the top of the list regardless of the chosen order.
     val favorite: Boolean = false,
-    @ColumnInfo(defaultValue = "''") val encryptedCustomFields: String = ""
+    @ColumnInfo(defaultValue = "''") val encryptedCustomFields: String = "",
+    val folderId: String? = null
 )

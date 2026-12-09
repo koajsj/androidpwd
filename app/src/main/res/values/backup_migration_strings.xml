@@ -1,0 +1,32 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="backup_preflight_authenticated">加密备份已通过认证 · 文件版本 %1$d · %2$d 个密码库</string>
+    <string name="backup_vaults_created">已恢复 %1$d 个新密码库。</string>
+    <string name="backup_preflight_contents">有效记录包含 %1$d 条历史密码、%2$d 个 TOTP 配置、%3$d 个自定义字段（含 TOTP）</string>
+    <string name="backup_file_verified">加密备份已保存并读回核对。请妥善保管备份及密码。</string>
+    <string name="backup_file_unverified">文件已写入，但无法确认实际保存内容。请从导入入口预检此文件，确认可读后再依赖它。</string>
+    <string name="backup_migration_title">离线设备迁移</string>
+    <string name="backup_migration_subtitle">用加密备份在两台设备间转移密码库</string>
+    <string name="backup_migration_steps">1. 在旧设备创建加密备份，保存到可信的本地位置，并单独记住备份密码。\n\n2. 通过 USB 或其他可信的离线方式将文件传到新设备。不要使用明文 CSV 或公开分享。\n\n3. 在新设备初始化并解锁密码库，选择备份、输入备份密码，查看版本和冲突预览，再确认导入。\n\n4. 对照导入结果核对重要记录、密码历史和 TOTP。确认新设备可用前，保留旧设备的数据和备份。</string>
+    <string name="backup_migration_source">旧设备：创建加密备份</string>
+    <string name="backup_migration_target">新设备：选择加密备份</string>
+    <string name="backup_migration_paste_backup">新设备：粘贴加密备份</string>
+    <string name="backup_migration_encrypted_only">迁移仅接受加密备份；如需导入 CSV，请使用普通导入入口。</string>
+    <string name="backup_migration_review">核对迁移结果</string>
+    <string name="backup_migration_review_hint">请在新设备上核对密码库、文件夹、重要记录、历史密码和 TOTP。上面的写入统计不是完整恢复证明。核对前不要删除旧设备的数据或备份。</string>
+    <string name="backup_migration_close">关闭</string>
+    <string name="backup_import_review">核对导入结果</string>
+    <string name="backup_import_review_hint">请在目标密码库核对条目，必要时先取消筛选。已写入的内容不要重复导入。关闭后可从任一导入入口重新打开回执，重启也不会解除暂停。确认只结束本次核对，不会自动重试；确认未写入后才重新选择原文件。</string>
+    <string name="backup_import_review_confirm">我已核对</string>
+    <string name="backup_import_review_failed">无法保存核对状态。请再次点「我已核对」，或关闭后从导入入口重新核对。</string>
+    <string name="backup_import_skip_hint">在同一密码库内比较文件提供的内容，包含无网址的备注和 TOTP；同名但内容不同的条目会保留。</string>
+    <string name="backup_import_skip_summary">预计新增 %1$d 项，跳过 %2$d 项重复数据。</string>
+    <string name="backup_import_overwrite_summary">仅覆盖目标密码库中唯一匹配的账号。无匹配时新增，多条匹配时跳过。找不到原密码库的条目不会覆盖已有条目。</string>
+    <string name="backup_import_review_unavailable">无法读取上次导入的核对状态，暂不能开始导入。请重试。</string>
+    <string name="backup_import_preview_in_progress">当前导入尚未结束，请稍候。</string>
+    <string name="backup_import_file_manager">改用文件管理器</string>
+    <string name="backup_import_picker_unavailable">没有能打开文件选择的应用，已切换到粘贴导入。</string>
+    <string name="backup_import_picker_no_file">未收到可读取的文件。请改用文件管理器，从本机「下载」目录选择，或使用粘贴导入。</string>
+    <string name="backup_import_file_unreadable">无法读取文件，或文件超过 10 MB。请重新选择本机文件、改用文件管理器，或粘贴导入。</string>
+    <string name="backup_import_locked">密码库已锁定，请解锁后重新导入。</string>
+</resources>

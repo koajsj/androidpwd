@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="totp_qr_import">Add TOTP from a local QR image</string>
+    <string name="totp_qr_reading">Reading QR image…</string>
+    <string name="totp_qr_invalid">Could not read one valid TOTP QR code. Select a clear local image with a single code (up to 8 MB).</string>
+    <string name="totp_qr_picker_unavailable">Could not open a local image picker. You can still enter the TOTP configuration manually.</string>
+    <string name="totp_qr_confirm_title">Confirm authenticator setup</string>
+    <string name="totp_qr_issuer">Issuer: %1$s</string>
+    <string name="totp_qr_account">Account: %1$s</string>
+    <string name="totp_qr_parameters">%1$s · %2$d digits · refreshes every %3$d seconds</string>
+    <string name="totp_qr_confirm_hint">Confirm to add this setup to the form. Saving encrypts it with this password entry.</string>
+    <string name="totp_qr_add">Add to form</string>
+    <string name="totp_qr_cancel">Cancel</string>
+    <string name="totp_qr_added">Added to the form. Save the entry to keep it.</string>
+    <string name="totp_qr_duplicate">This entry already contains the same TOTP key or the same issuer and account.</string>
+    <string name="totp_qr_add_unavailable">Could not add this setup. Check the entry status and secure field limit.</string>
+</resources>

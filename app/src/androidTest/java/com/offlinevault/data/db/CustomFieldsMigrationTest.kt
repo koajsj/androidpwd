@@ -70,4 +70,39 @@ class CustomFieldsMigrationTest {
             context.deleteDatabase(name)
         }
     }
+
+    @Test fun v6ToV7PreservesEncryptedRowsAndDeletingFolderOnlyClearsMembership() {
+        val name = "folder-migration-test.db"
+        try {
+            helper.createDatabase(name, 6).use { db ->
+                db.execSQL("INSERT INTO vaults VALUES ('vault','synthetic','lock',1,1)")
+                db.execSQL(
+                    "INSERT INTO passwords (id,vaultId,title,username,encryptedPassword,url,tags," +
+                        "encryptedNote,strengthScore,createdAt,updatedAt,deletedAt,favorite,encryptedCustomFields) " +
+                        "VALUES ('credential','vault','','','synthetic-ciphertext','','','',50,1,1,1,0,'synthetic-fields')"
+                )
+                db.execSQL("INSERT INTO password_history VALUES ('version','credential','synthetic-history',1)")
+            }
+            helper.runMigrationsAndValidate(name, 7, true, AppDatabase.MIGRATION_6_7).use { db ->
+                db.execSQL("PRAGMA foreign_keys=ON")
+                db.execSQL("INSERT INTO folders VALUES ('folder','vault','synthetic-ciphertext')")
+                db.execSQL("UPDATE passwords SET folderId='folder' WHERE id='credential'")
+                db.execSQL("DELETE FROM folders WHERE id='folder'")
+                db.query("SELECT folderId, encryptedPassword, encryptedCustomFields, deletedAt FROM passwords").use { c ->
+                    assertTrue(c.moveToFirst())
+                    assertTrue(c.isNull(0))
+                    assertEquals("synthetic-ciphertext", c.getString(1))
+                    assertEquals("synthetic-fields", c.getString(2))
+                    assertEquals(1L, c.getLong(3))
+                }
+                db.query("SELECT encryptedPassword FROM password_history").use { c ->
+                    assertTrue(c.moveToFirst())
+                    assertEquals("synthetic-history", c.getString(0))
+                }
+                db.query("PRAGMA foreign_key_check").use { assertFalse(it.moveToFirst()) }
+            }
+        } finally {
+            InstrumentationRegistry.getInstrumentation().targetContext.deleteDatabase(name)
+        }
+    }
 }

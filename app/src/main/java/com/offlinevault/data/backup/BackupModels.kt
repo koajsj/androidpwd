@@ -7,6 +7,8 @@ data class BackupVault(
     val icon: String
 )
 
+data class BackupFolder(val id: String, val vaultId: String, val name: String)
+
 data class BackupItem(
     val vaultId: String,
     val title: String,
@@ -17,12 +19,18 @@ data class BackupItem(
     val note: String,
     // Default keeps older backups (which lack this field) importable.
     val favorite: Boolean = false,
-    val customFields: List<com.offlinevault.data.model.CustomField>? = null
+    val customFields: List<com.offlinevault.data.model.CustomField>? = null,
+    // Old backups have no history to restore. This field is only written inside authenticated JSON.
+    val history: List<BackupPasswordVersion>? = null,
+    val folderId: String? = null
 )
+
+class BackupPasswordVersion(val password: String, val changedAt: Long)
 
 data class BackupData(
     val vaults: List<BackupVault>,
-    val items: List<BackupItem>
+    val items: List<BackupItem>,
+    val folders: List<BackupFolder>? = null
 )
 
 /** On-disk wrapper for an ENCRYPTED JSON backup. [data] is Base64(IV || ciphertext). */
@@ -46,6 +54,21 @@ enum class ImportConflictStrategy {
     KEEP_BOTH
 }
 
+/** Counts in authenticated, valid rows. No passwords, seeds or account identifiers. */
+data class BackupPreflight(
+    val version: Int,
+    val vaultCount: Int,
+    val historyCount: Int,
+    val totpCount: Int,
+    val customFieldCount: Int,
+    val newVaultCount: Int = 0,
+    val folderCount: Int = 0,
+    val newFolderCount: Int = 0
+)
+
+internal class UnsupportedBackupVersionException :
+    IllegalArgumentException("不支持此备份版本，请使用兼容版本导入")
+
 data class ImportPreview(
     val formatLabel: String,
     val targetLabel: String,
@@ -54,8 +77,13 @@ data class ImportPreview(
     val duplicateItems: Int,
     val invalidItems: Int,
     val sampleTitles: List<String>,
-    val warnings: List<String> = emptyList()
-)
+    val warnings: List<String> = emptyList(),
+    val backup: BackupPreflight? = null
+) {
+    val canConfirm: Boolean
+        get() = totalItems > invalidItems ||
+            (totalItems == 0 && backup?.let { it.newVaultCount + it.newFolderCount > 0 } == true)
+}
 
 /** Result of importing a Chrome CSV / JSON file. */
 data class ImportResult(
@@ -64,6 +92,8 @@ data class ImportResult(
     val failed: Int,
     val errors: List<String>,
     val updated: Int = 0,
-    /** In-process acknowledgement only; never included in backup files or persisted. */
-    internal val commitReceipt: Long = 0
+    val createdVaults: Int = 0,
+    val createdFolders: Int = 0,
+    /** Opaque local review identifier. Not part of any backup format. */
+    internal val commitReceipt: String? = null
 )

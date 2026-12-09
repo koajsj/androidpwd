@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="autofill_review_title">保存自动填充账号</string>
+    <string name="autofill_review_source">来源：%1$s</string>
+    <string name="autofill_review_account">账号：%1$s</string>
+    <string name="autofill_review_no_username">未提供用户名</string>
+    <string name="autofill_review_no_vault">暂无可用密码库。请取消，在主页创建密码库后重新触发保存。</string>
+    <string name="autofill_review_choose">请选择保存位置</string>
+    <string name="autofill_review_allow_update">允许更新所选密码库中唯一匹配的网站或应用、用户名的密码</string>
+    <string name="autofill_review_saved">已保存到所选密码库</string>
+    <string name="autofill_review_unknown">保存结果未确认，请打开密码库核对，不要重复保存</string>
+    <string name="autofill_review_unavailable">本次暂存已不可用，请重新触发系统保存</string>
+    <string name="autofill_review_existing">该密码库中已存在此账号。请确认允许更新，或选择其他密码库。</string>
+    <string name="autofill_review_ambiguous">该密码库有多个匹配账号。请选择其他密码库，或手动处理。</string>
+    <string name="autofill_review_missing">所选密码库已不存在，请重新选择。</string>
+    <string name="autofill_review_failed">无法保存账号。可重试或放弃此次请求。</string>
+    <string name="autofill_review_working">正在保存…</string>
+    <string name="autofill_review_confirm">确认保存</string>
+    <string name="autofill_review_discard">放弃</string>
+</resources>

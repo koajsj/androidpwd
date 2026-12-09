@@ -1,0 +1,31 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="autofill_diag_title">Autofill diagnostics</string>
+    <string name="autofill_diag_privacy">Enable diagnostics, try filling or saving in another app, then return here. Only result categories are kept in this process. Targets, accounts, and passwords are never recorded.</string>
+    <string name="autofill_diag_start">Enable diagnostics</string>
+    <string name="autofill_diag_stop">Disable and clear</string>
+    <string name="autofill_diag_clear">Clear results</string>
+    <string name="autofill_diag_not_observed">No result observed yet</string>
+    <string name="autofill_diag_latest_fill">Fill request: %1$s</string>
+    <string name="autofill_diag_latest_picker">Account picker: %1$s</string>
+    <string name="autofill_diag_latest_save">Save request: %1$s</string>
+    <string name="autofill_diag_no_structure">No form structure provided by Android</string>
+    <string name="autofill_diag_form_rejected">Could not validate the form or target</string>
+    <string name="autofill_diag_no_fields">No fillable fields recognized</string>
+    <string name="autofill_diag_locked">Vault locked; no account picker offered</string>
+    <string name="autofill_diag_picker_prepared">Account picker prepared; Android decides whether to show it</string>
+    <string name="autofill_diag_response_failed">Could not prepare a fill response</string>
+    <string name="autofill_diag_exact_available">An exact match is available</string>
+    <string name="autofill_diag_multiple">Multiple exact matches are available. Choose the account to fill.</string>
+    <string name="autofill_diag_no_exact_result">No available exact match found</string>
+    <string name="autofill_diag_read_failed">Could not read candidate accounts</string>
+    <string name="autofill_diag_form_changed">The form differs from the original save request</string>
+    <string name="autofill_diag_duplicate">This save request was already handled</string>
+    <string name="autofill_diag_staging_failed">Could not stage the request securely</string>
+    <string name="autofill_diag_staged">Staged; this does not confirm a vault write</string>
+    <string name="autofill_diag_saved">Saved to the selected vault</string>
+    <string name="autofill_diag_commit_unknown">Commit uncertain; check the vault before retrying</string>
+    <string name="autofill_diag_review_needs_action">Save incomplete; check the confirmation screen</string>
+    <string name="autofill_diag_unavailable">The staged request is no longer available</string>
+    <string name="autofill_diag_discarded">The staged request was discarded</string>
+</resources>

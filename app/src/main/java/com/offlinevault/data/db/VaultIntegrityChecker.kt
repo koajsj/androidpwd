@@ -1,7 +1,11 @@
 package com.offlinevault.data.db
 
+import androidx.room.withTransaction
+import com.offlinevault.data.repository.FolderRepository
 import com.offlinevault.security.EncryptedField
 import com.offlinevault.security.SessionManager
+import com.offlinevault.security.VaultLockedException
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 
@@ -12,10 +16,11 @@ data class VaultIntegrityReport(
     val invalidCredentials: Int,
     val invalidHistoryEntries: Int,
     /** Legacy v1 or plaintext metadata that the unlock-time migration did not finish rewriting. */
-    val legacyMetadataEntries: Int = 0
+    val legacyMetadataEntries: Int = 0,
+    val invalidFolders: Int = 0
 ) {
     val hasEncryptedDataIssues: Boolean
-        get() = invalidVaultMetadata + invalidCredentials + invalidHistoryEntries + legacyMetadataEntries > 0
+        get() = invalidVaultMetadata + invalidCredentials + invalidHistoryEntries + legacyMetadataEntries + invalidFolders > 0
 }
 
 /**
@@ -26,11 +31,15 @@ data class VaultIntegrityReport(
 class VaultIntegrityChecker(private val database: AppDatabase) {
 
     suspend fun inspect(): VaultIntegrityReport {
-        val databaseHealthy = runCatching {
+        val databaseHealthy = try {
             database.openHelper.readableDatabase.query("PRAGMA quick_check(1)").use { cursor ->
                 cursor.moveToFirst() && cursor.getString(0).equals("ok", ignoreCase = true)
             }
-        }.getOrDefault(false)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            false
+        }
         if (!databaseHealthy) return VaultIntegrityReport(false, 0, 0, 0)
 
         return SessionManager.withActiveSession {
@@ -41,19 +50,33 @@ class VaultIntegrityChecker(private val database: AppDatabase) {
                 SessionManager.requireActiveSession(generation)
             }
 
-            val vaults = database.vaultDao().getAllVaultsOnce()
-            val credentials = database.passwordDao().getAllIncludingTrashedOnce()
+            // With moves and restores, owners and histories can both change at once. Compare
+            // rows from one ciphertext snapshot so a completed move cannot look like tampering.
+            val (vaults, folders, credentials, history) = database.withTransaction {
+                Snapshot(
+                    database.vaultDao().getAllVaultsOnce(),
+                    database.folderDao().allOnce(),
+                    database.passwordDao().getAllIncludingTrashedOnce(),
+                    database.passwordDao().allHistoryOnce()
+                )
+            }
+            val folderOwners = folders.associate { it.id to it.vaultId }
+            val invalidFolders = folders.count { folder ->
+                checkActive()
+                isInvalid { FolderRepository.decrypt(folder) }
+            }
             val legacyMetadata = vaults.count { EncryptedField.requiresMetadataMigration(it.name) } +
                 credentials.count(::hasLegacyMetadata)
             val invalidVaults = vaults.count { vault ->
                 checkActive()
-                runCatching {
+                isInvalid {
                     EncryptedField.decrypt(vault.name, "vault:${vault.id}:name")
-                }.isFailure
+                }
             }
             val invalidCredentials = credentials.count { row ->
                 checkActive()
-                runCatching {
+                isInvalid {
+                    require(row.folderId == null || folderOwners[row.folderId] == row.vaultId)
                     EncryptedField.decrypt(row.title, credentialContext(row.id, "title"))
                     EncryptedField.decrypt(row.username, credentialContext(row.id, "username"))
                     EncryptedField.decrypt(row.url, credentialContext(row.id, "url"))
@@ -70,29 +93,51 @@ class VaultIntegrityChecker(private val database: AppDatabase) {
                             row.encryptedCustomFields, EncryptedField.customFieldsContext(row.id, row.vaultId)
                         ))
                     }
-                }.isFailure
+                }
             }
-            val invalidHistory = database.passwordDao().allHistoryOnce().count { row ->
+            val credentialVaultIds = credentials.associate { it.id to it.vaultId }
+            val invalidHistory = history.count { row ->
                 checkActive()
-                runCatching {
+                val vaultId = credentialVaultIds[row.passwordId] ?: return@count true
+                isInvalid {
                     EncryptedField.decryptHistorySecret(
                         row.encryptedPassword,
+                        vaultId,
                         row.passwordId,
                         row.id
                     )
-                }.isFailure
+                }
             }
             VaultIntegrityReport(
                 databaseHealthy = true,
                 invalidVaultMetadata = invalidVaults,
                 invalidCredentials = invalidCredentials,
                 invalidHistoryEntries = invalidHistory,
-                legacyMetadataEntries = legacyMetadata
+                legacyMetadataEntries = legacyMetadata,
+                invalidFolders = invalidFolders
             )
         }
     }
 
-    private fun credentialContext(id: String, field: String): String = "credential:$id:$field"
+    private data class Snapshot(
+        val vaults: List<com.offlinevault.data.model.VaultEntity>,
+        val folders: List<com.offlinevault.data.model.FolderEntity>,
+        val credentials: List<com.offlinevault.data.model.PasswordEntity>,
+        val history: List<com.offlinevault.data.model.PasswordHistoryEntity>
+    )
+
+    private inline fun isInvalid(check: () -> Unit): Boolean = try {
+        check()
+        false
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: VaultLockedException) {
+        throw e
+    } catch (_: Exception) {
+        true
+    }
+
+    private fun credentialContext(id: String, field: String): String = EncryptedField.credentialContext(id, field)
 
     private fun hasLegacyMetadata(row: com.offlinevault.data.model.PasswordEntity): Boolean =
         EncryptedField.requiresMetadataMigration(row.title) ||

@@ -69,13 +69,15 @@ import java.util.UUID
 
 private data class AutofillCandidate(
     val item: AutofillAccount,
-    val matchesTarget: Boolean
+    val matchesTarget: Boolean,
+    val vaultName: String
 )
 
 class AutofillSearchActivity : FragmentActivity() {
 
     private var backgroundedAt: Long = 0L
     private var autoLockJob: Job? = null
+    private var authorizedGeneration: Long? = null
 
     // This activity can return an Autofill Dataset containing plaintext credentials. Keep the
     // timeout in memory so returning from background cannot race a coroutine/DataStore read and
@@ -136,6 +138,7 @@ class AutofillSearchActivity : FragmentActivity() {
             finish()
             return
         }
+        authorizedGeneration = requestGeneration
 
         val app = application as OfflineVaultApp
         lifecycleScope.launch {
@@ -149,7 +152,8 @@ class AutofillSearchActivity : FragmentActivity() {
         val errorState = mutableStateOf<String?>(null)
         val itemsState = mutableStateOf<List<AutofillCandidate>>(emptyList())
         var candidatesGeneration: Long? = null
-        var pickInProgress = false
+        val pickInProgress = mutableStateOf(false)
+        var loadJob: Job? = null
         val allCandidatesLoaded = mutableStateOf(false)
 
         fun cancelForLockedSession() {
@@ -161,6 +165,7 @@ class AutofillSearchActivity : FragmentActivity() {
             allCandidatesLoaded.value = false
             itemsState.value = emptyList()
             candidatesGeneration = null
+            loadJob?.cancel()
             setResult(RESULT_CANCELED, Intent().putExtras(Bundle.EMPTY))
             finish()
         }
@@ -177,11 +182,12 @@ class AutofillSearchActivity : FragmentActivity() {
         fun matchesCurrentTarget(url: String): Boolean =
             OriginMatcher.matchesRequest(url, webDomain, packageName)
 
-        fun loadCandidates(includeAll: Boolean) {
-            if (includeAll && allCandidatesLoaded.value) return
+        fun loadCandidates(includeAll: Boolean, force: Boolean = false) {
+            if (!force && includeAll && allCandidatesLoaded.value) return
+            loadJob?.cancel()
             loadingState.value = true
             errorState.value = null
-            lifecycleScope.launch {
+            loadJob = lifecycleScope.launch {
                 val expectedGeneration = try {
                     SessionManager.requireActiveSession(requestGeneration)
                     requestGeneration
@@ -191,9 +197,22 @@ class AutofillSearchActivity : FragmentActivity() {
                 }
                 val result = withContext(Dispatchers.IO) {
                     try {
-                        app.container.passwordRepository
+                        val accounts = app.container.passwordRepository
                             .autofillAccounts { includeAll || matchesCurrentTarget(it) }
-                            .map { AutofillCandidate(it, !includeAll || matchesCurrentTarget(it.url)) }
+                        val vaults = if (accounts.isEmpty()) emptyList() else app.container.vaultRepository.allOnce()
+                        val duplicateNames = vaults.groupingBy { it.name }.eachCount()
+                        val labels = vaults.associate { vault ->
+                            vault.id to if ((duplicateNames[vault.name] ?: 0) > 1) {
+                                "${vault.name} · ${vault.id.take(8)}"
+                            } else vault.name
+                        }
+                        accounts.map { item ->
+                            AutofillCandidate(
+                                item = item,
+                                matchesTarget = !includeAll || matchesCurrentTarget(item.url),
+                                vaultName = labels[item.vaultId].orEmpty()
+                            )
+                        }
                             .sortedByDescending { it.matchesTarget }
                     } catch (e: CancellationException) {
                         throw e
@@ -210,8 +229,18 @@ class AutofillSearchActivity : FragmentActivity() {
                         } else {
                             loadingState.value = false
                             if (result == null) {
+                                AutofillDiagnostics.recordPicker(AutofillDiagnostics.Picker.READ_FAILED)
                                 errorState.value = "无法读取密码库"
                             } else {
+                                if (!includeAll) {
+                                    AutofillDiagnostics.recordPicker(
+                                        when (result.size) {
+                                            0 -> AutofillDiagnostics.Picker.NO_EXACT_RESULT
+                                            1 -> AutofillDiagnostics.Picker.EXACT_RESULT_AVAILABLE
+                                            else -> AutofillDiagnostics.Picker.MULTIPLE_EXACT_RESULTS
+                                        }
+                                    )
+                                }
                                 itemsState.value = result
                                 candidatesGeneration = expectedGeneration
                                 if (includeAll) allCandidatesLoaded.value = true
@@ -234,15 +263,17 @@ class AutofillSearchActivity : FragmentActivity() {
                 AutofillSearchScreen(
                     targetLabel = targetLabel,
                     loading = loadingState.value,
+                    pickInProgress = pickInProgress.value,
                     error = errorState.value,
                     candidates = itemsState.value,
                     allCandidatesLoaded = allCandidatesLoaded.value,
                     isWebTarget = !webDomain.isNullOrBlank(),
                     onRequestAllCandidates = { loadCandidates(includeAll = true) },
+                    onRetry = { includeAll -> loadCandidates(includeAll, force = true) },
                     onBack = { finish() },
                     onPick = { item ->
-                        if (pickInProgress || returningDataset) return@AutofillSearchScreen
-                        pickInProgress = true
+                        if (pickInProgress.value || returningDataset) return@AutofillSearchScreen
+                        pickInProgress.value = true
                         lifecycleScope.launch {
                             val committed = try {
                                 // The Dataset contains plaintext. Keep dataset construction and the
@@ -259,7 +290,7 @@ class AutofillSearchActivity : FragmentActivity() {
                                     ) {
                                         false
                                     } else if (password == null) {
-                                        errorState.value = "此项目已更改或删除，请重新打开自动填充。"
+                                        errorState.value = "此项目已更改或删除，请刷新列表。"
                                         true
                                     } else {
                                         val dataset = buildResultDataset(
@@ -291,7 +322,7 @@ class AutofillSearchActivity : FragmentActivity() {
                             } catch (_: Exception) {
                                 false
                             } finally {
-                                pickInProgress = false
+                                pickInProgress.value = false
                             }
                             if (!committed) {
                                 cancelForLockedSession()
@@ -310,17 +341,18 @@ class AutofillSearchActivity : FragmentActivity() {
             return
         }
         backgroundedAt = SystemClock.elapsedRealtime()
-        scheduleAutoLock()
+        authorizedGeneration?.let(::scheduleAutoLock)
     }
 
     override fun onStart() {
         super.onStart()
         autoLockJob?.cancel()
         autoLockJob = null
-        if (!SessionManager.isUnlocked || backgroundedAt == 0L) return
+        val generation = authorizedGeneration ?: return
+        if (backgroundedAt == 0L) return
         val seconds = autoLockSeconds
         if (seconds == 0 || SystemClock.elapsedRealtime() - backgroundedAt >= seconds * 1000L) {
-            SessionManager.lock()
+            SessionManager.runForGeneration(generation, SessionManager::lock)
         }
     }
 
@@ -331,16 +363,16 @@ class AutofillSearchActivity : FragmentActivity() {
         }
     }
 
-    private fun scheduleAutoLock() {
+    private fun scheduleAutoLock(generation: Long) {
         autoLockJob?.cancel()
         val seconds = autoLockSeconds
         if (seconds <= 0) {
-            SessionManager.lock()
+            SessionManager.runForGeneration(generation, SessionManager::lock)
             return
         }
         autoLockJob = lifecycleScope.launch {
             delay(seconds * 1000L)
-            SessionManager.lock()
+            SessionManager.runForGeneration(generation, SessionManager::lock)
         }
     }
 
@@ -382,11 +414,13 @@ class AutofillSearchActivity : FragmentActivity() {
 private fun AutofillSearchScreen(
     targetLabel: String,
     loading: Boolean,
+    pickInProgress: Boolean,
     error: String?,
     candidates: List<AutofillCandidate>,
     allCandidatesLoaded: Boolean,
     isWebTarget: Boolean,
     onRequestAllCandidates: () -> Unit,
+    onRetry: (Boolean) -> Unit,
     onBack: () -> Unit,
     onPick: (AutofillAccount) -> Unit
 ) {
@@ -402,7 +436,8 @@ private fun AutofillSearchScreen(
             val item = candidate.item
             item.title.contains(keyword, ignoreCase = true) ||
                 item.username.contains(keyword, ignoreCase = true) ||
-                item.url.contains(keyword, ignoreCase = true)
+                item.url.contains(keyword, ignoreCase = true) ||
+                candidate.vaultName.contains(keyword, ignoreCase = true)
         }
     }
 
@@ -457,7 +492,7 @@ private fun AutofillSearchScreen(
                     OutlinedTextField(
                         value = query,
                         onValueChange = { query = it },
-                        label = { Text("搜索标题、用户名或网址") },
+                        label = { Text("搜索项目、账号、网址或密码库") },
                         singleLine = true,
                         shape = RoundedCornerShape(14.dp),
                         modifier = Modifier.fillMaxWidth(),
@@ -470,7 +505,10 @@ private fun AutofillSearchScreen(
             }
             when {
                 error != null -> item {
-                    Text(error, color = MaterialTheme.colorScheme.error)
+                    Column {
+                        Text(error, color = MaterialTheme.colorScheme.error)
+                        TextButton(onClick = { onRetry(showAll) }) { Text("刷新列表") }
+                    }
                 }
 
                 filtered.isEmpty() -> item {
@@ -486,7 +524,7 @@ private fun AutofillSearchScreen(
                         Column(
                             Modifier
                                 .fillMaxWidth()
-                                .clickable { pendingCandidate = candidate }
+                                .clickable(enabled = !pickInProgress) { pendingCandidate = candidate }
                                 .padding(vertical = 8.dp)
                         ) {
                             Text(item.title.ifEmpty { "未命名项目" }, style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.SemiBold)
@@ -500,6 +538,13 @@ private fun AutofillSearchScreen(
                                 maxLines = 2,
                                 overflow = TextOverflow.Ellipsis
                             )
+                            if (candidate.vaultName.isNotBlank()) {
+                                Text(
+                                    "密码库：${candidate.vaultName}",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
                         }
                     }
                 }
@@ -531,6 +576,7 @@ private fun AutofillSearchScreen(
                 Text(
                     buildString {
                         append("项目：${candidate.item.title.ifBlank { "未命名项目" }}\n")
+                        if (candidate.vaultName.isNotBlank()) append("密码库：${candidate.vaultName}\n")
                         append("目标：$targetLabel\n")
                         if (!candidate.matchesTarget) append("此项目与目标不匹配。\n")
                         if (isWebTarget) append("域名由请求应用报告，请确认网页和请求应用均可信。")

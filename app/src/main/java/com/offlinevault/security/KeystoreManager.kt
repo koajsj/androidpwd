@@ -102,7 +102,7 @@ object KeystoreManager {
 
     /** Recreates only an invalid biometric key; the material-protection key remains untouched. */
     fun recreateBiometricEncryptCipher(): Cipher {
-        deleteBiometricKey()
+        check(deleteBiometricKey()) { "Could not remove the permanently invalidated biometric key" }
         return encryptCipher()
     }
 

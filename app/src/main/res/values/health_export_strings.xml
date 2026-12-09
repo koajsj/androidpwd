@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="health_export_affected">%1$d 条记录使用了弱密码或重复密码</string>
+    <string name="health_export_description">报告基于本次本地检查。确认后可保存不含账号明细的汇总。</string>
+    <string name="health_export_incomplete">部分记录或安全字段无法读取，暂不能导出报告。</string>
+    <string name="health_export_action">导出汇总</string>
+    <string name="health_export_writing">正在写入报告…</string>
+    <string name="health_export_title">导出安全统计？</string>
+    <string name="health_export_confirm_body">将保存未加密的 JSON 文件，仅包含统计数量及恢复和备份状态，不含账号、网址、密码或恢复材料。请选择可信位置。此报告不是备份。</string>
+    <string name="health_export_choose">选择保存位置</string>
+    <string name="health_export_cancel">取消</string>
+    <string name="health_export_failed">写入报告失败，请检查保存位置。</string>
+    <string name="health_export_saved">已写入安全统计报告</string>
+    <string name="health_export_picker_unavailable">无法打开文件选择器，未导出报告。</string>
+    <string name="health_export_report_unavailable">报告已过期或检查未完成。请重新检查后导出。</string>
+</resources>
